@@ -21,7 +21,7 @@
 # ==============================================================================
 
 # hadolint ignore=DL3029
-FROM koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d AS shellcheck
+FROM koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149 AS shellcheck
 # hadolint ignore=DL3029
 FROM trufflesecurity/trufflehog:3.99.4@sha256:bf9238f5bdf26ac28230d4b0bae5162a752b151bf10bea612dad7a62da938731 AS trufflehog
 # hadolint ignore=DL3029
