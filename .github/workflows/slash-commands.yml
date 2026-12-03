@@ -685,7 +685,7 @@ jobs:
         if: |
           steps.cmd.outputs.command == 'rescan' ||
           steps.cmd.outputs.command == 'review-full'
-        uses: tag1consulting/ai-pr-review/container-action@main
+        uses: tag1consulting/ai-pr-review/container-action@5cd86e3e0653ee9bc1b755058c086490b5d873b7 # main, 2026-12-03
         env:
           FORCE_FULL_DIFF: 'true'
         with:
