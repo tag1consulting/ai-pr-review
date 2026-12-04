@@ -189,6 +189,7 @@ def git_env() -> dict[str, str]:
     env = tool_env()
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
     return env
 
 
