@@ -30,7 +30,7 @@ update this manifest. See `memory-bank/license-audit-2026-06-01.md` for the full
 
 | Tool | Version | License | Copyright holder | Source (corresponding source for copyleft) | License file |
 |------|---------|---------|------------------|---------------------------------------------|--------------|
-| shellcheck | v0.11.0 | GPL-3.0 | Vidar Holen & contributors | https://github.com/koalaman/shellcheck/releases/tag/v0.11.0 | `shellcheck.LICENSE.txt` |
+| shellcheck | v0.12.0 | GPL-3.0 | Vidar Holen & contributors | https://github.com/koalaman/shellcheck/releases/tag/v0.12.0 | `shellcheck.LICENSE.txt` |
 | hadolint | v2.14.0 | GPL-3.0 | Lukas Martinelli, Jakub Kozłowski & contributors | https://github.com/hadolint/hadolint/releases/tag/v2.14.0 | `hadolint.LICENSE.txt` |
 | golangci-lint | v2.12.2 | GPL-3.0 | golangci & contributors | https://github.com/golangci/golangci-lint/releases/tag/v2.12.2 | `golangci-lint.LICENSE.txt` |
 | trufflehog | 3.95.7 | AGPL-3.0 | Truffle Security Co. & contributors | https://github.com/trufflesecurity/trufflehog/releases/tag/v3.95.7 | `trufflehog.LICENSE.txt` |
