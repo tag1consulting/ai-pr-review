@@ -253,7 +253,7 @@ def _read_policy_from_base_ref(workspace: str, base_ref: str) -> tuple[str | Non
 def _git_show_policy_path(workspace: str, base_ref: str, path: str) -> str | None:
     try:
         proc = subprocess.run(
-            ["git", *GIT_SAFE_ARGS, "show", f"origin/{base_ref}:{path}"],
+            ["git", *GIT_SAFE_ARGS, "show", f"refs/remotes/origin/{base_ref}:{path}"],
             cwd=workspace or ".",
             capture_output=True,
             text=True,
@@ -262,7 +262,7 @@ def _git_show_policy_path(workspace: str, base_ref: str, path: str) -> str | Non
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         print(
-            f"WARNING: could not read {path} from origin/{base_ref}: {exc}",
+            f"WARNING: could not read {path} from refs/remotes/origin/{base_ref}: {exc}",
             file=sys.stderr,
         )
         return None
@@ -277,7 +277,7 @@ def _git_show_policy_path(workspace: str, base_ref: str, path: str) -> str | Non
         # a WARNING so it doesn't silently look like normal operation.
         if "does not exist in" not in proc.stderr:
             print(
-                f"WARNING: could not read {path} from origin/{base_ref} "
+                f"WARNING: could not read {path} from refs/remotes/origin/{base_ref} "
                 f"(git show exited {proc.returncode}): {proc.stderr.strip()[:500]}",
                 file=sys.stderr,
             )

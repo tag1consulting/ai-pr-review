@@ -193,7 +193,7 @@ def _filtered_diff(
         return (None, "", "", "")  # no merges — signal no-op
 
     # 2. Filter to those whose M^2 is reachable from origin/<base_ref>
-    origin_base = f"origin/{base_ref}"
+    origin_base = f"refs/remotes/origin/{base_ref}"
     qualifying: list[str] = []
     for m in merges:
         p2_result = subprocess.run(
@@ -228,7 +228,7 @@ def _filtered_diff(
         git + [
             "rev-list", "--reverse", "--no-merges",
             f"{diff_base}..{head_sha}",
-            "--not", f"origin/{base_ref}",
+            "--not", f"refs/remotes/origin/{base_ref}",
         ],
         capture_output=True,
         text=True,
@@ -373,9 +373,9 @@ def compute_diff(
             diff_base = last_reviewed_sha
             incremental = True
         else:
-            diff_base = f"origin/{base_ref}"
+            diff_base = f"refs/remotes/origin/{base_ref}"
     else:
-        diff_base = f"origin/{base_ref}"
+        diff_base = f"refs/remotes/origin/{base_ref}"
 
     if incremental:
         range_spec = f"{diff_base}..{head_sha}"
@@ -407,7 +407,7 @@ def compute_diff(
                 fallback_reason,
             )
             if incremental:
-                range_spec = f"origin/{base_ref}...{head_sha}"
+                range_spec = f"refs/remotes/origin/{base_ref}...{head_sha}"
                 label = f"full ({base_ref}..{head_sha[:7]})"
                 incremental = False
                 changed_files, diff_stat, diff_text = _diff_variants(

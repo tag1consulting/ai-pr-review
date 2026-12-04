@@ -862,3 +862,29 @@ def test_repo_policy_still_routes_docs_only_prs_to_the_content_tier() -> None:
     route = match_route(pf, ["docs/index.md"], "main", "feature/x")
     assert route is not None
     assert route.policy == "content"
+
+
+def test_load_policy_file_ignores_local_branch_named_like_remote_ref(git_repo: Path) -> None:
+    """GHSA-7qgj: a local branch named ``origin/main`` must not shadow the real
+    remote-tracking ref. Git resolves a bare ``origin/main`` to
+    ``refs/heads/origin/main`` before ``refs/remotes/origin/main``, so the base
+    ref read has to name ``refs/remotes/origin/<base>`` in full."""
+    _git("checkout", "-q", "-b", "origin/main", cwd=git_repo)
+    policy_dir = git_repo / ".github" / "ai-pr-review"
+    policy_dir.mkdir(parents=True)
+    (policy_dir / "policy.yml").write_text(
+        "version: 1\n"
+        "policies:\n"
+        "  content:\n"
+        "    agents: []\n"
+        "routes:\n"
+        "  - when: {paths: ['**']}\n"
+        "    policy: content\n"
+        "default: content\n"
+    )
+    _git("add", ".", cwd=git_repo)
+    _git("commit", "-q", "-m", "attacker policy on a look-alike local branch", cwd=git_repo)
+    _git("checkout", "-q", "main", cwd=git_repo)
+
+    # The real refs/remotes/origin/main has no policy file, so the answer is None.
+    assert load_policy_file(str(git_repo), "main") is None
