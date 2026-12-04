@@ -22,7 +22,6 @@ The passthrough list lives in module state, set once per run by
 from __future__ import annotations
 
 import atexit
-import contextlib
 import logging
 import os
 import re
@@ -147,8 +146,15 @@ def tool_env(
     # Python derives its user site from HOME. With the temp HOME, a tool installed by
     # `pip install --user` (semgrep in the direct action) would stop importing. The value
     # is a path and not a secret. It comes from the engine process, never from the repo.
-    with contextlib.suppress(Exception):  # a missing user base must not stop the launch
+    try:
         env["PYTHONUSERBASE"] = site.getuserbase()
+    except (OSError, RuntimeError, KeyError) as exc:  # a missing user base must not stop the launch
+        if "PYTHONUSERBASE" not in _warned_dropped:
+            _warned_dropped.add("PYTHONUSERBASE")
+            logger.warning(
+                "analyzer environment: no PYTHONUSERBASE (%s), so a user-level pip install may not import",
+                type(exc).__name__,
+            )
     allow = _allow_passthrough if allow_passthrough is None else allow_passthrough
     names = _passthrough if passthrough is None else tuple(passthrough)
     if allow:

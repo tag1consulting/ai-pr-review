@@ -93,6 +93,24 @@ def test_user_base_honors_an_operator_set_user_base(monkeypatch: pytest.MonkeyPa
     assert tool_env()["PYTHONUSERBASE"] == "/opt/pyuser"
 
 
+def test_a_failing_user_base_lookup_logs_one_warning_and_does_not_stop_the_launch(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def _boom() -> str:
+        raise RuntimeError("no user base")
+
+    monkeypatch.setattr(site, "getuserbase", _boom)
+    with caplog.at_level("WARNING", logger=_env.logger.name):
+        first = tool_env()
+        second = tool_env()
+    assert "PYTHONUSERBASE" not in first and "PYTHONUSERBASE" not in second
+    assert first["HOME"] == second["HOME"]
+    warnings = [r for r in caplog.records if "PYTHONUSERBASE" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "RuntimeError" in warnings[0].getMessage()
+    assert "no user base" not in warnings[0].getMessage()
+
+
 def test_home_is_one_directory_per_run() -> None:
     assert tool_env()["HOME"] == tool_env()["HOME"] == git_env()["HOME"]
     assert Path(tool_env()["HOME"]).is_dir()

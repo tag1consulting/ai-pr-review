@@ -839,3 +839,15 @@ def test_a_run_pointer_in_a_pause_text_survives_the_clamp(monkeypatch: pytest.Mo
         out = clamp_request_body({"body": text})["body"]
     assert out.startswith(BANNER_BLOCK)
     assert "https://github.com/o/r/actions/runs/777" in out
+
+
+def test_the_fork_gate_docstring_names_the_same_default_as_the_policy_constant() -> None:
+    """#1124: the module text must not drift from DEFAULT_FORK_POLICY again."""
+    from ai_pr_review.fork_policy import DEFAULT_FORK_POLICY
+    from ai_pr_review.review import fork_gate
+
+    doc = fork_gate.__doc__ or ""
+    assert f"``{DEFAULT_FORK_POLICY}`` (the default)" in doc
+    for other in ("auto", "label"):
+        if other != DEFAULT_FORK_POLICY:
+            assert f"``{other}`` (the default)" not in doc

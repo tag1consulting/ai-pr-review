@@ -249,3 +249,53 @@ def test_help_text_lists_every_command_alias() -> None:
     for alias, target in WORKFLOW_COMMAND_ALIASES.items():
         assert f"`/ai-pr-review {target}`" in step["run"], target
         assert f"`/ai-pr-review {alias}`" in step["run"], alias
+
+
+# --- Fork settings forwarded to a rescan -------------------------------------------------------
+# A dropped variable would make `/ai-pr-review rescan` on a fork pull request silently use another
+# policy, spend cap or trust list than the automatic review. The workflow only forwards the
+# settings, so this guard reads the step's `env:` and compares it with what the engine reads.
+
+_FORK_SETTINGS = {
+    "AI_FORK_POLICY",
+    "AI_FORK_TRUSTED_ASSOCIATIONS",
+    "AI_FORK_MAX_COST_USD",
+    "AI_FORK_DAILY_MAX_COST_USD",
+    "AI_FORK_DAILY_RESERVED_SHARE",
+    "AI_FAIL_ON_FORK_GATE",
+}
+
+
+def _steps_with_fork_env() -> list[dict[str, Any]]:
+    workflow = yaml.safe_load(_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    return [
+        step
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if "AI_FORK_POLICY" in (step.get("env") or {})
+    ]
+
+
+def test_the_rescan_step_forwards_every_fork_setting_from_repository_variables() -> None:
+    steps = _steps_with_fork_env()
+    assert steps, "no step of slash-commands.yml forwards the fork settings"
+    for step in steps:
+        env = step["env"]
+        names = {k for k in env if k.startswith("AI_FORK_") or k == "AI_FAIL_ON_FORK_GATE"}
+        assert names == _FORK_SETTINGS, f"step {step.get('name')!r} forwards {sorted(names)}"
+        for name in _FORK_SETTINGS:
+            assert f"vars.{name}" in str(env[name]), f"{name} must read vars.{name}"
+
+
+def test_the_fork_settings_the_workflow_forwards_are_names_the_engine_reads() -> None:
+    from ai_pr_review.config import _KNOWN_AI_VARS
+
+    assert _FORK_SETTINGS <= _KNOWN_AI_VARS
+
+
+def test_the_trusted_associations_fallback_equals_the_engine_default() -> None:
+    from ai_pr_review.fork_policy import DEFAULT_TRUSTED_ASSOCIATIONS
+
+    for step in _steps_with_fork_env():
+        value = str(step["env"]["AI_FORK_TRUSTED_ASSOCIATIONS"])
+        assert value.endswith(f"|| '{','.join(DEFAULT_TRUSTED_ASSOCIATIONS)}' }}}}"), value
