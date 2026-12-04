@@ -76,6 +76,7 @@ def run_compute(
         "is_incremental": diff_result.is_incremental,
         "languages": changed.languages,
         "merge_filter_fallback_reason": diff_result.fallback_reason,
+        "unreviewed_text_files": diff_result.unreviewed_text_files,
         "findings": [],
         "token_log": [],
     }

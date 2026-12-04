@@ -302,6 +302,10 @@ def test_filtered_diff_launches_are_scrubbed(secrets: dict[str, str]) -> None:
     def run(args: Any, *a: Any, **kw: Any) -> Any:
         calls.append((list(args), kw))
         out = "c" * 40 + "\n" if "rev-list" in args or "rev-parse" in args else ""
+        if "--parents" in args:
+            out = " ".join(["c" * 40] * 3) + "\n"  # a two-parent merge
+        if "merge-tree" in args:
+            out = "c" * 40 + "\n"  # same tree as rev-parse, so a clean merge
         return MagicMock(returncode=0, stdout=out, stderr="")
 
     with patch("subprocess.run", run), contextlib.suppress(Exception):
