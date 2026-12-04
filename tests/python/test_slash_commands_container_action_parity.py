@@ -226,3 +226,34 @@ def test_review_mode_ternary_preserves_per_command_behavior() -> None:
         "forces full mode and rescan still defers to review-mode-default before updating "
         "this pinned value"
     )
+
+
+def test_container_action_pin_is_a_full_sha_with_a_version_comment() -> None:
+    """The repo requires SHA-pinned actions (`sha_pinning_required`), so the
+    review step cannot use `@main`. The pin must stay a 40-character SHA with
+    a trailing `# vX.Y.Z` comment: Renovate's github-actions manager and
+    Dependabot both read that comment to decide the tracked version, and a
+    comment that is not a version (for example `# main`) can leave the pin
+    without a bump path, so a later change to container-action's inputs would
+    be dropped with an "Unexpected input" warning.
+
+    This checks the text only. It cannot check that the tag exists or that
+    the SHA is the tag's commit (no network), so bump the pin from the tag:
+    `git rev-parse vX.Y.Z^{commit}`.
+    """
+    import re
+
+    text = _SLASH_COMMANDS_YML.read_text()
+    pattern = re.compile(
+        r"^\s*uses:\s*tag1consulting/ai-pr-review/container-action@"
+        r"(?P<sha>[0-9a-f]{40})[ \t]+#[ \t]*v\d+\.\d+\.\d+[ \t]*$",
+        re.MULTILINE,
+    )
+    matches = pattern.findall(text)
+    all_refs = re.findall(r"^\s*uses:\s*tag1consulting/ai-pr-review/container-action@\S+.*$", text, re.MULTILINE)
+    assert all_refs, f"no container-action reference found in {_SLASH_COMMANDS_YML}"
+    assert len(matches) == len(all_refs), (
+        "every container-action reference in slash-commands.yml must be "
+        "`@<40-hex sha> # vX.Y.Z` so Renovate and Dependabot can bump it. Found: "
+        f"{all_refs}"
+    )

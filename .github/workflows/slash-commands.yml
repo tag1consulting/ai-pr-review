@@ -503,7 +503,8 @@ jobs:
         # This job runs on a bare ubuntu-latest runner (no job-level
         # `container:` — see the "Run review (rescan/review-full)" step
         # below, which invokes
-        # tag1consulting/ai-pr-review/container-action@main, a composite
+        # tag1consulting/ai-pr-review/container-action (pinned to a release
+        # commit, see that step's `uses:`), a composite
         # action that shells out to `docker run` itself; that action's docker
         # invocation needs a real Docker daemon reachable from wherever it
         # runs, and giving this job its own `container:` would execute those
@@ -688,7 +689,11 @@ jobs:
         if: |
           steps.cmd.outputs.command == 'rescan' ||
           steps.cmd.outputs.command == 'review-full'
-        uses: tag1consulting/ai-pr-review/container-action@main
+        # Pinned to a release commit because the repo requires SHA-pinned
+        # actions. Keep the `# vX.Y.Z` comment on the next line, because
+        # Renovate and Dependabot read it to bump the pin. After each release
+        # tag, bump it to that tag (see "Release process" in CLAUDE.md).
+        uses: tag1consulting/ai-pr-review/container-action@b1bbbdf463ce1aba600a1b78b066e61428d59cb8 # v2.24.1
         env:
           FORCE_FULL_DIFF: 'true'
           # Fork pull request settings (docs/fork-prs.md), read from the repository variables
