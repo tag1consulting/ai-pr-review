@@ -11,6 +11,8 @@ import pytest
 from ai_pr_review.analyzers.native.ruff import _is_style_code, _ruff_finding, _run_ruff
 from ai_pr_review.manifest import ChangedFiles
 
+from ._base_ref_repo import base_ref_main, make_repo  # noqa: F401
+
 _FIXTURE_DIR = Path(__file__).parent.parent / "fixtures" / "ruff"
 
 
@@ -391,3 +393,45 @@ class TestStyleOnly:
         security = _ruff_finding({"code": "S608", "message": "SQL injection",
                                   "filename": "a.py", "location": {"row": 4}})
         assert (security.style_only, security.severity, security.category) == (False, "Low", "lint")
+
+
+# --- GHSA-8f3w-g3p7-w3vj: the config comes from the base ref only ---------------------------------
+
+
+class TestConfigFromBaseRefOnly:
+    @staticmethod
+    def _args(repo: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        from ai_pr_review.analyzers.native.ruff import _config_args
+
+        monkeypatch.chdir(repo)
+        return _config_args()
+
+    @pytest.mark.usefixtures("base_ref_main")
+    def test_pr_config_is_not_used(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        repo = make_repo(tmp_path, {}, {"ruff.toml": "lint.ignore = ['F']\n", "pyproject.toml": "[tool.ruff]\n"})
+        assert self._args(repo, monkeypatch) == ["--isolated"]
+
+    @pytest.mark.usefixtures("base_ref_main")
+    def test_base_ruff_toml_is_used(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        base = "lint.select = ['E', 'F', 'S']\n"
+        repo = make_repo(tmp_path, {"ruff.toml": base}, {"ruff.toml": "lint.ignore = ['F']\n"})
+        args = self._args(repo, monkeypatch)
+        assert args[0] == "--config"
+        assert Path(args[1]).read_text() == base
+        assert not Path(args[1]).resolve().is_relative_to(repo.resolve())
+
+    @pytest.mark.usefixtures("base_ref_main")
+    def test_base_pyproject_without_ruff_table_is_skipped(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        repo = make_repo(tmp_path, {"pyproject.toml": "[project]\nname = 'x'\n"})
+        assert self._args(repo, monkeypatch) == ["--isolated"]
+
+    @pytest.mark.usefixtures("base_ref_main")
+    def test_base_pyproject_with_ruff_table_is_used(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        repo = make_repo(tmp_path, {"pyproject.toml": "[tool.ruff]\nline-length = 100\n"})
+        args = self._args(repo, monkeypatch)
+        assert args[0] == "--config" and Path(args[1]).name == "pyproject.toml"
+
+    @pytest.mark.usefixtures("base_ref_main")
+    def test_base_config_with_extend_is_not_used(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        repo = make_repo(tmp_path, {"ruff.toml": "extend = 'other.toml'\n"})
+        assert self._args(repo, monkeypatch) == ["--isolated"]

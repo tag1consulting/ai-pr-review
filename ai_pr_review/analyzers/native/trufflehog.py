@@ -1,7 +1,8 @@
 """Native Python implementation of the trufflehog analyzer.
 
 Replaces analyzers/run-trufflehog.sh. Scans changed files for secrets using
-trufflehog filesystem mode, applies path-based allowlist from .trufflehog.yml,
+trufflehog filesystem mode, applies path-based allowlist from .trufflehog.yml
+on the base ref,
 and converts findings to Finding instances.
 """
 
@@ -16,7 +17,8 @@ from pathlib import Path
 
 import yaml
 
-from ai_pr_review.analyzers._env import fork_isolated, tool_env
+from ai_pr_review.analyzers._env import tool_env
+from ai_pr_review.analyzers.native import _base_config
 from ai_pr_review.findings.models import Finding
 from ai_pr_review.manifest import ChangedFiles
 
@@ -33,18 +35,14 @@ _TEST_FILE_RE = re.compile(
 )
 
 
-def _load_allowlist(workspace: Path) -> set[str]:
-    """Read path allowlist from .trufflehog.yml in workspace root."""
-    config_path = workspace / ".trufflehog.yml"
-    if not config_path.is_file():
+def _load_allowlist(text: str | None) -> set[str]:
+    """Read the path allowlist from the text of the base-ref .trufflehog.yml."""
+    if text is None:
         return set()
     try:
-        data = yaml.safe_load(config_path.read_text(encoding="utf-8", errors="replace"))
+        data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         logger.warning("[ai-pr-review] WARNING: failed to parse .trufflehog.yml: %s", exc)
-        return set()
-    except OSError as exc:
-        logger.warning("[ai-pr-review] WARNING: failed to read .trufflehog.yml: %s", exc)
         return set()
     if not isinstance(data, dict):
         return set()
@@ -115,14 +113,19 @@ def _run_trufflehog(changed_files: ChangedFiles, diff_file: Path) -> list[Findin
         logger.warning("[ai-pr-review] WARNING: trufflehog not found; skipping.")
         return []
 
-    workspace = diff_file.parent
-    # A fork run trusts no config from the pull request: no allowlist and no --config.
-    isolated = fork_isolated()
-    allowlist = set() if isolated else _load_allowlist(workspace)
+    # The config and the allowlist come from the base ref only, on every run
+    # (GHSA-8f3w-g3p7-w3vj). A config can add custom detectors, which choose
+    # where trufflehog sends a found secret to verify it. The pull request
+    # tree must not decide that.
+    config_text = _base_config.read_base_file(".trufflehog.yml")
+    allowlist = _load_allowlist(config_text)
 
     config_args: list[str] = []
-    if not isolated and (workspace / ".trufflehog.yml").is_file():
-        config_args = ["--config", str(workspace / ".trufflehog.yml")]
+    if config_text is not None:
+        try:
+            config_args = ["--config", str(_base_config.materialize("trufflehog", ".trufflehog.yml", config_text))]
+        except OSError as exc:
+            logger.warning("[ai-pr-review] WARNING: could not write the base-ref trufflehog config: %s", exc)
 
     # `--` stops option parsing so a changed-file path beginning with a dash is
     # treated as a path, not a flag (argument-injection guard).
@@ -172,11 +175,10 @@ def _run_trufflehog(changed_files: ChangedFiles, diff_file: Path) -> list[Findin
         verified = bool(item.get("Verified"))
 
         if file_path in allowlist:
-            # The allowlist is sourced from .trufflehog.yml in the checked-out
-            # tree, which on a contributor PR is attacker-controlled. Honor it
+            # The allowlist comes from .trufflehog.yml on the base ref. Honor it
             # for unverified findings (legitimate mock/fixture suppression), but
             # never let it hide a VERIFIED secret — a live, validated credential
-            # must always surface regardless of any PR-supplied suppression.
+            # must always surface regardless of any suppression.
             if not verified:
                 continue
             logger.warning(

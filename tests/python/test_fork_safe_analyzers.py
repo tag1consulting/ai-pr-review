@@ -133,8 +133,10 @@ def _ruff_command(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     return list(seen["command"])
 
 
-def test_ruff_runs_isolated_on_a_fork_run_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    assert "--isolated" not in _ruff_command(monkeypatch, tmp_path)
+def test_ruff_never_reads_the_tree_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # GHSA-8f3w-g3p7-w3vj: with no base-ref config, ruff runs isolated on every run.
+    (tmp_path / "ruff.toml").write_text("lint.ignore = ['F']\n")
+    assert "--isolated" in _ruff_command(monkeypatch, tmp_path)
     _env.configure_fork_isolation(True)
     assert "--isolated" in _ruff_command(monkeypatch, tmp_path)
 
@@ -150,22 +152,21 @@ def _trufflehog_command(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tupl
     return list(run.call_args.args[0]), findings
 
 
-def test_trufflehog_ignores_the_repo_config_and_allowlist_on_a_fork_run(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-) -> None:
-    cmd, _ = _trufflehog_command(monkeypatch, tmp_path)
-    assert "--config" in cmd
-    _env.configure_fork_isolation(True)
-    cmd, _ = _trufflehog_command(monkeypatch, tmp_path)
-    assert "--config" not in cmd
+def test_trufflehog_never_uses_the_tree_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # GHSA-8f3w-g3p7-w3vj: the config comes from the base ref only, on a fork run and on any other run.
+    for fork_run in (False, True):
+        _env.configure_fork_isolation(fork_run)
+        cmd, _ = _trufflehog_command(monkeypatch, tmp_path)
+        assert "--config" not in cmd
 
 
-def test_the_trufflehog_allowlist_is_not_loaded_on_a_fork_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    loaded: list[Path] = []
-    monkeypatch.setattr(trufflehog_mod, "_load_allowlist", lambda ws: loaded.append(ws) or set())
-    _env.configure_fork_isolation(True)
-    _trufflehog_command(monkeypatch, tmp_path)
-    assert loaded == []
+def test_the_trufflehog_allowlist_never_comes_from_the_tree(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    loaded: list[object] = []
+    monkeypatch.setattr(trufflehog_mod, "_load_allowlist", lambda text: loaded.append(text) or set())
+    for fork_run in (False, True):
+        _env.configure_fork_isolation(fork_run)
+        _trufflehog_command(monkeypatch, tmp_path)
+    assert loaded == [None, None]
 
 
 # --- suppressions ---------------------------------------------------------------------------------
@@ -483,17 +484,17 @@ def test_global_extraheader_and_credentialed_url_rewrite_pause(tmp_path: Path, k
     assert "pw@" not in reason.split("(", 1)[-1] or "url." in reason
 
 
-def test_phpcs_ignores_the_repo_ruleset_on_a_fork_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    from ai_pr_review.analyzers import _env
+def test_phpcs_reads_the_base_ruleset_on_a_fork_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    # GHSA-8f3w-g3p7-w3vj: the ruleset comes from the base ref, which a fork cannot change,
+    # so a fork run uses it too.
     from ai_pr_review.analyzers.native import phpcs
 
     called: list[bool] = []
     monkeypatch.setattr(phpcs, "_installed_standards", lambda: {"PSR12": "/x"})
     monkeypatch.setattr(phpcs, "_find_repo_ruleset", lambda: called.append(True) or None)
-    monkeypatch.setattr(_env, "_fork_isolated", True, raising=False)
-    monkeypatch.setattr(phpcs, "fork_isolated", lambda: True)
+    _env.configure_fork_isolation(True)
     phpcs._plan_standard(["a.php"])
-    assert called == []
+    assert called == [True]
 
 
 def test_pause_text_hides_user_info_in_a_config_key(tmp_path: Path) -> None:

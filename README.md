@@ -129,7 +129,7 @@ The "Review action" column above is this bot's default behavior. Set the `approv
 
 ## Requirements
 
-**The container action is the recommended way to run ai-pr-review.** It pulls a public multi-arch image from GHCR (linux/amd64 and linux/arm64). No additional authentication or toolchain setup required. Most analyzer binaries (shellcheck, semgrep, trufflehog, ruff, golangci-lint, hadolint, checkov, phpcs, phpstan, kube-linter, tflint) ship pre-installed at pinned versions. ESLint is not bundled (it runs from the consumer's `node_modules` / `npx` via the project's own config); the review proceeds without ESLint findings if no JS toolchain is present.
+**The container action is the recommended way to run ai-pr-review.** It pulls a public multi-arch image from GHCR (linux/amd64 and linux/arm64). No additional authentication or toolchain setup required. Most analyzer binaries (shellcheck, semgrep, trufflehog, ruff, golangci-lint, hadolint, checkov, phpcs, phpstan, kube-linter, tflint) ship pre-installed at pinned versions. ESLint is not bundled. The engine runs an `eslint` binary only when one is on `PATH`, never from `node_modules` or `npx`. The review proceeds without ESLint findings when there is none.
 
 If you prefer to run without Docker (e.g., on self-hosted runners without container support), the [direct action reference](docs/installation-direct-action.md) and [git submodule](docs/installation-submodule.md) methods work as standard GitHub Actions composite actions. These require:
 
@@ -448,7 +448,7 @@ The container action ships all analyzer binaries pre-installed. For the direct-a
 | **hadolint** | `Dockerfile*`, `*.dockerfile` | `error`→High, `warning`→Medium, else→Low | 90 | `hadolint` |
 | **checkov** | `.tf`, `.tfvars`, `.yaml`, `.yml`, `Dockerfile*`, `.json` | `CKV2_*` and `CKV_SECRET_*`→High; all other checks→Medium | 80 | `checkov` |
 | **phpcs** | `.php`, `.module`, `.inc`, `.theme`, `.install`, `.profile` | `ERROR`→High, `WARNING`→Medium; honors the repo phpcs ruleset's file scope and installed rules (read as data, never passed to phpcs), Drupal+DrupalPractice only for Drupal repos, else PSR12 | 90 | `phpcs` |
-| **eslint** | `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs` | severity 2→High, severity 1→Medium; uses consumer's config, no-op if no `eslint.config.*` or `.eslintrc.*` found | 90 | `eslint` |
+| **eslint** | `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs` | severity 2→High, severity 1→Medium. Uses a data config (`.eslintrc.json`, `.eslintrc.yaml`, `.eslintrc.yml`, `.eslintrc` or `package.json` `eslintConfig`) from the base ref only, with no `extends`, `plugins`, `parser` or `processor`. Skipped when there is none, or when the base ref has a JavaScript config | 90 | `eslint` |
 | **phpstan** | `.php`, `.module`, `.inc`, `.theme`, `.install`, `.profile` | Severity follows `PHPSTAN_LEVEL` (8-9 High, 5-7 Medium, 0-4 Low); always runs at level `PHPSTAN_LEVEL` (default 3). A project's own `phpstan.neon`/`phpstan.neon.dist` is never auto-discovered, since the analyzed workspace may be untrusted fork-PR content | 85 | `phpstan` |
 | **kube-linter** | `.yaml`, `.yml`, `.json` with `apiVersion:` + `kind:` headers | Security checks such as `privileged-container` and `host-network`→High, all others→Medium (reliability-focused: missing probes, resource limits, etc.) | 85 | `kube-linter` |
 | **tflint** | `.tf`, `.tfvars` | `error`→High, `warning`→Medium, `notice`→Low; runs per Terraform module directory | 90 | `tflint` |

@@ -11,6 +11,8 @@ import pytest
 from ai_pr_review.analyzers.native.semgrep import _resolve_config, _run_semgrep
 from ai_pr_review.manifest import ChangedFiles
 
+from ._base_ref_repo import base_ref_main, make_repo  # noqa: F401
+
 _FIXTURE_DIR = Path(__file__).parent.parent / "fixtures" / "semgrep"
 
 
@@ -28,21 +30,41 @@ class TestResolveConfig:
         monkeypatch.chdir(tmp_path)
         assert _resolve_config() == ["--config", "p/ci"]
 
-    def test_semgrep_dir_with_yml(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.chdir(tmp_path)
-        monkeypatch.delenv("SEMGREP_RULES", raising=False)
-        semgrep_dir = tmp_path / ".semgrep"
-        semgrep_dir.mkdir()
-        rule = semgrep_dir / "rules.yml"
-        rule.write_text("rules: []\n")
-        result = _resolve_config()
-        assert result == ["--config", ".semgrep/rules.yml"]
+    # GHSA-8f3w-g3p7-w3vj: rules come from the base ref, never from the pull request tree.
+    _BASE_RULE = "rules:\n  - id: base-rule\n    languages: [generic]\n    severity: ERROR\n    message: base\n    pattern: x\n"
+    _PR_RULE = "rules:\n  - id: pr-rule\n    languages: [generic]\n    severity: ERROR\n    message: pr\n    pattern: y\n"
 
-    def test_semgrep_yml_in_cwd(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.chdir(tmp_path)
+    @staticmethod
+    def _config_texts(args: list[str], repo: Path) -> list[str]:
+        paths = [Path(a) for a in args[1::2]]
+        assert all(a == "--config" for a in args[0::2])
+        assert all(not p.resolve().is_relative_to(repo.resolve()) for p in paths)
+        return [p.read_text() for p in paths]
+
+    @pytest.mark.usefixtures("base_ref_main")
+    def test_pr_rule_files_are_not_used(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("SEMGREP_RULES", raising=False)
-        (tmp_path / "semgrep.yml").write_text("rules: []\n")
-        assert _resolve_config() == ["--config", "semgrep.yml"]
+        repo = make_repo(tmp_path, {}, {".semgrep/rules.yml": self._PR_RULE, "semgrep.yml": self._PR_RULE})
+        monkeypatch.chdir(repo)
+        assert _resolve_config() == ["--config=auto"]
+
+    @pytest.mark.usefixtures("base_ref_main")
+    def test_semgrep_dir_on_the_base_ref(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("SEMGREP_RULES", raising=False)
+        repo = make_repo(
+            tmp_path,
+            {".semgrep/rules.yml": self._BASE_RULE, ".semgrep/notes.txt": "x\n"},
+            {".semgrep/rules.yml": self._PR_RULE, ".semgrep/extra.yml": self._PR_RULE},
+        )
+        monkeypatch.chdir(repo)
+        assert self._config_texts(_resolve_config(), repo) == [self._BASE_RULE]
+
+    @pytest.mark.usefixtures("base_ref_main")
+    def test_semgrep_yml_on_the_base_ref(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("SEMGREP_RULES", raising=False)
+        repo = make_repo(tmp_path, {"semgrep.yml": self._BASE_RULE}, {"semgrep.yml": self._PR_RULE})
+        monkeypatch.chdir(repo)
+        assert self._config_texts(_resolve_config(), repo) == [self._BASE_RULE]
 
     def test_auto_fallback(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.chdir(tmp_path)
@@ -432,3 +454,18 @@ class TestBridgeIntegration:
             await run_analyzers(cf, "/dev/null")
 
         assert called, "Native fn was not called"
+
+
+def test_symlinks_are_not_semgrep_targets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "real.py").write_text("x = 1\n")
+    (tmp_path / "link.py").symlink_to("real.py")
+    with (
+        patch("ai_pr_review.analyzers.native.semgrep.shutil.which", return_value="/usr/bin/semgrep"),
+        patch("ai_pr_review.analyzers.native.semgrep._resolve_config", return_value=["--config=auto"]),
+        patch("ai_pr_review.analyzers.native.semgrep.subprocess.run") as mock_run,
+    ):
+        mock_run.return_value = MagicMock(returncode=0, stdout='{"results": []}', stderr="")
+        _run_semgrep(_make_cf(["real.py", "link.py"]), Path("/dev/null"))
+    argv = mock_run.call_args[0][0]
+    assert argv[argv.index("--") + 1:] == ["real.py"]

@@ -20,6 +20,7 @@ import subprocess  # noqa: F401
 from pathlib import Path
 from typing import Any
 
+from ai_pr_review.analyzers.native import _base_config
 from ai_pr_review.analyzers.native._cli_runner import run_cli_json_analyzer
 from ai_pr_review.findings.models import Finding
 from ai_pr_review.manifest import ChangedFiles
@@ -29,6 +30,23 @@ logger = logging.getLogger(__name__)
 _CONFIDENCE = 90
 _SOURCE = "hadolint"
 _TIMEOUT_SECS = 120
+
+# Used when the base ref has no hadolint config. An explicit --config stops hadolint
+# from looking for .hadolint.yaml in the workspace.
+_DEFAULT_CONFIG = "ignored: []\n"
+
+
+def _config_path() -> Path:
+    """The hadolint config: .hadolint.yaml or .hadolint.yml from the base ref, or the default.
+
+    Never the pull request tree (GHSA-8f3w-g3p7-w3vj). The copy sits outside the workspace.
+    """
+    for name in (".hadolint.yaml", ".hadolint.yml"):
+        text = _base_config.read_base_file(name)
+        if text is not None:
+            return _base_config.materialize("hadolint", name, text)
+    return _base_config.materialize("hadolint", "hadolint.yaml", _DEFAULT_CONFIG)
+
 
 def _is_dockerfile(path: str) -> bool:
     p = Path(path)
@@ -45,9 +63,15 @@ def _run_hadolint(changed_files: ChangedFiles, diff_file: Path) -> list[Finding]
         logger.warning("[ai-pr-review] WARNING: hadolint not found; skipping.")
         return []
 
+    try:
+        config = _config_path()
+    except OSError as exc:
+        logger.warning("[ai-pr-review] WARNING: could not write the hadolint config: %s; skipping.", exc)
+        return []
+
     return run_cli_json_analyzer(
         tool="hadolint",
-        command=["hadolint", "--format", "json", "--no-fail", "--", *dockerfile_files],
+        command=["hadolint", "--config", str(config), "--format", "json", "--no-fail", "--", *dockerfile_files],
         timeout_secs=_TIMEOUT_SECS,
         extract_items=_hadolint_items,
         build_finding=_hadolint_finding,
