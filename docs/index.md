@@ -56,6 +56,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: tag1consulting/ai-pr-review/container-action@main
         with:
