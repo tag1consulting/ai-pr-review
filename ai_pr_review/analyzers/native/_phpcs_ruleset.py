@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
+from ai_pr_review.analyzers.native import _base_config
 from ai_pr_review.analyzers.native._phpcs_patterns import _relative_pattern_matches
 
 logger = logging.getLogger(__name__)
@@ -127,15 +128,20 @@ class _Drops:
 
 
 def _find_repo_ruleset() -> Path | None:
-    """Return the first repo ruleset in the working directory, in phpcs's own order."""
+    """Return a copy of the first repo ruleset on the base ref, in phpcs's own order.
+
+    The ruleset is read from the base ref only, never from the pull request tree
+    (GHSA-8f3w-g3p7-w3vj). Otherwise a PR could drop rules or widen excludes for
+    itself. A symlink on the base ref is not read. The copy keeps the file name
+    and sits outside the workspace. It is still read only as data, and
+    `_parse_repo_ruleset` checks its size and encoding.
+    """
     for name in _RULESET_NAMES:
-        candidate = Path(name)
-        # A symlink could point at any file on the runner. Never follow one.
-        if candidate.is_symlink():
-            logger.warning("[ai-pr-review] WARNING: ignoring symlinked phpcs ruleset %s.", name)
-            continue
-        if candidate.is_file():
-            return candidate
+        # Above the parse limit, so an oversized ruleset still reaches the parser,
+        # which rejects it and picks the style-neutral fallback.
+        data = _base_config.read_base_bytes(name, max_bytes=4 * _MAX_RULESET_BYTES)
+        if data is not None:
+            return _base_config.materialize("phpcs", name, data)
     return None
 
 

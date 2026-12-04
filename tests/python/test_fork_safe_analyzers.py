@@ -484,17 +484,17 @@ def test_global_extraheader_and_credentialed_url_rewrite_pause(tmp_path: Path, k
     assert "pw@" not in reason.split("(", 1)[-1] or "url." in reason
 
 
-def test_phpcs_ignores_the_repo_ruleset_on_a_fork_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    from ai_pr_review.analyzers import _env
+def test_phpcs_reads_the_base_ruleset_on_a_fork_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    # GHSA-8f3w-g3p7-w3vj: the ruleset comes from the base ref, which a fork cannot change,
+    # so a fork run uses it too.
     from ai_pr_review.analyzers.native import phpcs
 
     called: list[bool] = []
     monkeypatch.setattr(phpcs, "_installed_standards", lambda: {"PSR12": "/x"})
     monkeypatch.setattr(phpcs, "_find_repo_ruleset", lambda: called.append(True) or None)
-    monkeypatch.setattr(_env, "_fork_isolated", True, raising=False)
-    monkeypatch.setattr(phpcs, "fork_isolated", lambda: True)
+    _env.configure_fork_isolation(True)
     phpcs._plan_standard(["a.php"])
-    assert called == []
+    assert called == [True]
 
 
 def test_pause_text_hides_user_info_in_a_config_key(tmp_path: Path) -> None:

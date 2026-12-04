@@ -95,12 +95,11 @@ def _ls_tree(directory: str) -> dict[str, str]:
     return entries
 
 
-def read_base_file(path: str) -> str | None:
-    """Return the text of *path* at the base ref, or None.
+def read_base_bytes(path: str, max_bytes: int = MAX_CONFIG_BYTES) -> bytes | None:
+    """Return the raw bytes of *path* at the base ref, or None.
 
     None when there is no base ref, the file does not exist there, it is not a
-    regular file (a symlink is refused), it is larger than ``MAX_CONFIG_BYTES``,
-    or it is not UTF-8 text.
+    regular file (a symlink is refused), or it is larger than *max_bytes*.
     """
     if not _base_ref:
         return None
@@ -118,14 +117,25 @@ def read_base_file(path: str) -> str | None:
         return None
     if proc.returncode != 0:
         return None
-    if len(proc.stdout) > MAX_CONFIG_BYTES:
+    if len(proc.stdout) > max_bytes:
         logger.warning(
             "[ai-pr-review] WARNING: %s on the base ref is larger than %d bytes; not using it.",
-            path, MAX_CONFIG_BYTES,
+            path, max_bytes,
         )
         return None
+    return bytes(proc.stdout)
+
+
+def read_base_file(path: str) -> str | None:
+    """Return the text of *path* at the base ref, or None.
+
+    None in the cases of ``read_base_bytes``, and when the file is not UTF-8 text.
+    """
+    data = read_base_bytes(path)
+    if data is None:
+        return None
     try:
-        return bytes(proc.stdout).decode("utf-8")
+        return data.decode("utf-8")
     except UnicodeDecodeError:
         logger.warning("[ai-pr-review] WARNING: %s on the base ref is not UTF-8 text; not using it.", path)
         return None
@@ -159,8 +169,11 @@ def config_dir(prefix: str) -> Path:
     return Path(tempfile.mkdtemp(prefix=f"{prefix}-", dir=parent))
 
 
-def materialize(prefix: str, name: str, text: str) -> Path:
-    """Write *text* as *name* in a new config directory and return the file path."""
+def materialize(prefix: str, name: str, content: str | bytes) -> Path:
+    """Write *content* as *name* in a new config directory and return the file path."""
     target = config_dir(prefix) / name
-    target.write_text(text, encoding="utf-8")
+    if isinstance(content, bytes):
+        target.write_bytes(content)
+    else:
+        target.write_text(content, encoding="utf-8")
     return target
