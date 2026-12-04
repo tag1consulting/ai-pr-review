@@ -547,8 +547,12 @@ def test_approve_allowed_flag_triggers_pr_approval(monkeypatch) -> None:
             return httpx.Response(200, json={"id": 41, "state": "CHANGES_REQUESTED"})
         if req.method == "GET" and "/reviews" in url:
             return httpx.Response(
-                200, json=[{"id": 41, "state": "CHANGES_REQUESTED", "user": {"login": "github-actions[bot]"}}]
+                200, json=[{"id": 41, "state": "CHANGES_REQUESTED", "user": {"login": "github-actions[bot]"},
+                            "body": "review", "commit_id": "a" * 40}]
             )
+        if req.method == "GET" and req.url.path.endswith("/pulls/1"):
+            # GHSA-w78g-2cr2-mhpm: the approve step reads the PR author first.
+            return httpx.Response(200, json={"user": {"login": "pr-author"}})
         if req.method == "POST" and url.endswith("/graphql"):
             body = _json.loads(req.content)
             q = body.get("query", "")
@@ -688,8 +692,12 @@ def test_approval_ceiling_approve_still_allows_approval(monkeypatch) -> None:
             return httpx.Response(200, json={"id": 41, "state": "CHANGES_REQUESTED"})
         if req.method == "GET" and "/reviews" in url:
             return httpx.Response(
-                200, json=[{"id": 41, "state": "CHANGES_REQUESTED", "user": {"login": "github-actions[bot]"}}]
+                200, json=[{"id": 41, "state": "CHANGES_REQUESTED", "user": {"login": "github-actions[bot]"},
+                            "body": "review", "commit_id": "a" * 40}]
             )
+        if req.method == "GET" and req.url.path.endswith("/pulls/1"):
+            # GHSA-w78g-2cr2-mhpm: the approve step reads the PR author first.
+            return httpx.Response(200, json={"user": {"login": "pr-author"}})
         if req.method == "POST" and url.endswith("/graphql"):
             body = _json.loads(req.content)
             q = body.get("query", "")

@@ -505,8 +505,8 @@ def test_the_fail_on_fork_gate_setting_reads_the_environment(monkeypatch: pytest
 # --- story 17-5: policy modes, author facts, trusted authors ------------------
 
 
-def _author(association: str, login: str = "mallory") -> ForkGateFacts:
-    return _facts(author_login=login, author_association=association)
+def _author(association: str, login: str = "mallory", permission: str = "") -> ForkGateFacts:
+    return _facts(author_login=login, author_association=association, author_permission=permission)
 
 
 @pytest.mark.parametrize("association", ["CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "NONE", "MEMBER", ""])
@@ -518,7 +518,9 @@ def test_auto_gives_a_non_trusted_fork_the_fork_profile(association: str) -> Non
 
 @pytest.mark.parametrize("association", ["OWNER", "COLLABORATOR", "owner", "Collaborator", " OWNER "])
 def test_auto_exempts_a_trusted_author_from_the_fork_profile_but_keeps_the_gate(association: str) -> None:
-    decision = decide("pull_request_target", SHA_A, _author(association), key_present=True, policy="auto")
+    # A COLLABORATOR is trusted only with write access from the permission API (#1119).
+    author = _author(association, permission="write")
+    decision = decide("pull_request_target", SHA_A, author, key_present=True, policy="auto")
     assert decision.allowed and decision.gated and decision.mode == "trusted" and decision.profile is None
 
 
@@ -811,6 +813,8 @@ def test_the_pr_author_is_fetched_when_the_facts_call_did_not_run_first() -> Non
     def handler(req: httpx.Request) -> httpx.Response:
         if req.url.path == "/repos/o/r/pulls/7":
             return httpx.Response(200, json={"user": {"login": "the-author"}})
+        if req.url.path.endswith("/permission"):
+            return httpx.Response(200, json={"permission": "write"})
         return httpx.Response(200, json=[
             {"id": 1, "user": {"login": "the-author"}, "author_association": "MEMBER", "body": "/ai-pr-review rescan"},
             {"id": 2, "user": {"login": "maintainer"}, "author_association": "MEMBER", "body": "/ai-pr-review rescan"},

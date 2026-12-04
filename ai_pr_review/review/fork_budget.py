@@ -19,7 +19,8 @@ append, re-read, remove-own pattern for the daily cap. The shared steps are in
   A run that never settles (cancelled) stays charged at its estimate.
 
 The rescan allowance is derived, not stored by the workflow. Every comment from an OWNER, MEMBER or
-COLLABORATOR that routes as ``/ai-pr-review rescan`` gets one credit entry keyed by its comment
+COLLABORATOR with write access (read from the collaborator permission API) that routes as
+``/ai-pr-review rescan`` gets one credit entry keyed by its comment
 ID, so a re-run of a job or a race credits a comment once. One credit adds one run and one run
 ceiling (``Caps.run_cents``) to the caps. The ledger is never reset.
 
@@ -51,7 +52,8 @@ RESCAN_TAG = "ai-pr-review-fork-rescan"
 PR_MAX_RUNS = 4
 PR_MAX_CENTS = 600
 DEFAULT_RUN_CENTS = 200
-# The same set the slash-commands workflow lets run a rescan (handle-command job).
+# A cheap first filter. A rescan comment from one of these also needs write access from the
+# collaborator permission API before it earns a credit (GHSA-w78g-2cr2-mhpm, F-C).
 MAINTAINER_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 CAP_RUNS, CAP_USD = "runs", "usd"
 
@@ -241,7 +243,8 @@ def not_admitted(entries: list[Entry], caps: Caps, own_id: int) -> str | None:
 def pause_text(cap: str, entries: list[Entry], caps: Caps, *, estimate_cents: int = 0) -> str:
     max_runs, max_cents = caps.effective(allowance_of(entries))
     used_runs, used_cents = sum(e.runs for e in entries), sum(e.cents for e in entries)
-    resume = "An owner, member or collaborator of the repository can comment `/ai-pr-review rescan` to allow one more review run."
+    resume = ("A user with write access to the repository, other than the pull request author, can comment "
+              "`/ai-pr-review rescan` to allow one more review run.")
     if cap == CAP_RUNS:
         return (
             "The review of this fork pull request is paused. It reached the cap of "

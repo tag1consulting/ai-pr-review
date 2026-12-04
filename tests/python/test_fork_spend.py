@@ -757,7 +757,9 @@ def _provider_class() -> type:
 
         def get_fork_gate_facts(self, head_sha: str, context: str, *, read_approval: bool = True) -> ForkGateFacts:
             head = "o/r" if self.same_repo else "mallory/r"
-            return ForkGateFacts(head, "o/r", "", "mallory", self.association)
+            # A COLLABORATOR here stands for one with write access, the only kind the gate trusts (#1119).
+            permission = "write" if self.association == "COLLABORATOR" else ""
+            return ForkGateFacts(head, "o/r", "", "mallory", self.association, permission)
 
         def list_budget_comments(self) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
             self.calls.append("pr")

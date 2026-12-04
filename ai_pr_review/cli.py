@@ -1160,11 +1160,14 @@ def _build_github_provider_or_exit(command_label: str) -> GitHubProvider:
     help="Whether the actor is trusted to trigger the PR-wide auto-approve "
     "escalation (issue #590) when this call clears the last active finding "
     "(defaults to SLASH_APPROVE_ALLOWED env var). The calling workflow "
-    "decides this from author_association -- OWNER/MEMBER only, a tighter "
-    "bar than plain dismiss's OWNER/MEMBER/COLLABORATOR. When false, "
+    "sets this for org members (verified with the API), a tighter bar than "
+    "plain dismiss, which also admits users with write access. When false, "
     "dismissal still happens normally; only the extra approve step is "
     "skipped. Always forced False for `fixed` regardless of this flag -- a "
-    "fix claim is not a maintainer verdict and must not trigger approval.",
+    "fix claim is not a maintainer verdict and must not trigger approval. "
+    "Even when true, the engine refuses the approve step when --actor is the "
+    "PR author, and pins the APPROVE to the reviewed commit "
+    "(GHSA-w78g-2cr2-mhpm).",
 )
 @click.option(
     "--feedback-write-allowed",
@@ -1362,11 +1365,14 @@ def dismiss(
     help="Whether the actor is trusted to trigger the PR-wide auto-approve "
     "escalation (issue #590) when this call clears the last active finding "
     "(defaults to SLASH_APPROVE_ALLOWED env var). The calling workflow "
-    "decides this from author_association -- OWNER/MEMBER only, a tighter "
-    "bar than plain dismiss's OWNER/MEMBER/COLLABORATOR. When false, "
+    "sets this for org members (verified with the API), a tighter bar than "
+    "plain dismiss, which also admits users with write access. When false, "
     "dismissal still happens normally; only the extra approve step is "
     "skipped. Always forced False for `fixed` regardless of this flag -- a "
-    "fix claim is not a maintainer verdict and must not trigger approval.",
+    "fix claim is not a maintainer verdict and must not trigger approval. "
+    "Even when true, the engine refuses the approve step when --actor is the "
+    "PR author, and pins the APPROVE to the reviewed commit "
+    "(GHSA-w78g-2cr2-mhpm).",
 )
 @click.option(
     "--enable-feedback-loop",

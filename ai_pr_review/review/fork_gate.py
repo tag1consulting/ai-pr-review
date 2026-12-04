@@ -28,7 +28,9 @@ The rule, kept deliberately small:
 * ``label``: the approval status above. This is the safest policy that still reviews, and the
   fallback for an unknown value.
 * ``auto`` (opt in): the run starts at once. An author whose ``author_association`` is in
-  ``AI_FORK_TRUSTED_ASSOCIATIONS`` gets the normal pipeline. Any other author gets a
+  ``AI_FORK_TRUSTED_ASSOCIATIONS`` gets the normal pipeline. For any association other than
+  OWNER and MEMBER, the author also needs write access from the collaborator permission API
+  (#1119). Any other author gets a
   ``ForkProfile`` that restricts the run. The approval status is not read.
 * ``block`` (the default): every fork pull request is paused, whoever wrote it.
 
@@ -84,6 +86,9 @@ class ForkGateFacts:
     approval_state: str  # state of the newest status with APPROVAL_CONTEXT on the head commit, or ""
     author_login: str = ""  # "" when the VCS did not report it
     author_association: str = ""  # OWNER, COLLABORATOR, MEMBER, CONTRIBUTOR, ... or "" when not reported
+    # The collaborator permission API value (admin, write, read, none) for a COLLABORATOR author, or ""
+    # when it was not read or the lookup failed. "" is never trusted (#1119).
+    author_permission: str = ""
 
 
 @dataclass(frozen=True)
@@ -220,6 +225,24 @@ def is_trusted(association: str, trusted: tuple[str, ...]) -> bool:
     return bool(association) and association.strip().upper() in {t.upper() for t in trusted}
 
 
+# OWNER and MEMBER keep the association rule. Any other association in the trusted list also needs
+# write access from the collaborator permission API (#1119), the same check as the slash commands.
+_ASSOCIATION_TRUSTED = frozenset({"OWNER", "MEMBER"})
+
+
+def is_trusted_author(facts: ForkGateFacts, trusted: tuple[str, ...]) -> bool:
+    """True when the author association is in *trusted* and, except for OWNER and MEMBER, the
+    permission API gave write access or higher. An unknown permission is never trusted."""
+    # Imported here: ``ai_pr_review.vcs`` imports this module, so a top-level import would loop.
+    from ai_pr_review.vcs._permission import grants_write
+
+    if not is_trusted(facts.author_association, trusted):
+        return False
+    if facts.author_association.strip().upper() in _ASSOCIATION_TRUSTED:
+        return True
+    return grants_write(facts.author_permission)
+
+
 def is_fork(facts: ForkGateFacts) -> bool:
     return not facts.head_repo or facts.head_repo.casefold() != facts.base_repo.casefold()
 
@@ -275,7 +298,7 @@ def decide(
     if policy == "block":
         return GateDecision(gated=True, allowed=False, reason=_block_text(facts.head_repo))
     if policy == "auto":
-        if is_trusted(facts.author_association, trusted):
+        if is_trusted_author(facts, trusted):
             return GateDecision(gated=True, allowed=True, mode=MODE_TRUSTED)
         profile = ForkProfile(facts.head_repo, facts.author_login, facts.author_association, facts.base_repo)
         return GateDecision(gated=True, allowed=True, mode=MODE_FORK, profile=profile)

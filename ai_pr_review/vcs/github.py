@@ -33,6 +33,7 @@ from ai_pr_review.vcs._inline import (
     partition_findings,
     split_body_findings,
 )
+from ai_pr_review.vcs._permission import fetch_permission, has_write_permission
 from ai_pr_review.vcs._stale import graphql_bot_login, is_owned_by_us
 from ai_pr_review.vcs._thread import (
     count_unresolved_owned_threads,
@@ -725,10 +726,18 @@ class GitHubProvider:
 
         ``ledger`` holds bot-authored comments whose body is a valid ledger entry. Any other comment
         is ignored, even one that holds the tag. ``maintainer`` holds non-bot comments whose
-        ``author_association`` is OWNER, MEMBER or COLLABORATOR. Raises ``RuntimeError`` on an
-        HTTP error, a bad page or a bad comment on any page.
+        ``author_association`` is OWNER, MEMBER or COLLABORATOR, that are a rescan command, and whose
+        author has write access or higher (GHSA-w78g-2cr2-mhpm, F-C: an org member without write
+        access cannot resume a paused fork). Raises ``RuntimeError`` on an HTTP error, a bad page
+        or a bad comment on any page. A failed permission lookup only drops that comment.
         """
-        from ai_pr_review.review.fork_budget import MAINTAINER_ASSOCIATIONS, is_entry_body
+        from ai_pr_review.review.fork_budget import (
+            MAINTAINER_ASSOCIATIONS,
+            is_entry_body,
+            is_rescan_comment,
+        )
+
+        writers: dict[str, bool] = {}
 
         ledger: list[tuple[int, str]] = []
         maintainer: list[tuple[int, str]] = []
@@ -761,8 +770,13 @@ class GitHubProvider:
                         pr_author
                         and isinstance(commenter, str)
                         and commenter.casefold() != pr_author.casefold()
+                        and is_rescan_comment(body)
                     ):
-                        maintainer.append((item["id"], body))
+                        key = commenter.casefold()
+                        if key not in writers:
+                            writers[key] = self.has_write_permission(commenter)
+                        if writers[key]:
+                            maintainer.append((item["id"], body))
             url = _parse_next_link(resp.headers.get("link", ""))
             params = None
         return ledger, maintainer
@@ -2781,7 +2795,13 @@ class GitHubProvider:
             "author_login": login if isinstance(login, str) else "",
             "author_association": association if isinstance(association, str) else "",
         }
-        if (head_repo and head_repo.casefold() == base_repo.casefold()) or not read_approval:
+        same_repo = bool(head_repo) and head_repo.casefold() == base_repo.casefold()
+        if not same_repo and who["author_association"].strip().upper() == "COLLABORATOR":
+            # #1119: COLLABORATOR also covers read and triage roles. The gate trusts it only with
+            # write access, read here. A failed lookup gives "", which is never trusted.
+            who["author_permission"] = fetch_permission(
+                self.client, self.config.owner, self.config.repo, who["author_login"])
+        if same_repo or not read_approval:
             return ForkGateFacts(head_repo=head_repo, base_repo=base_repo, approval_state="", **who)
         c = self.config
         try:
@@ -2812,8 +2832,37 @@ class GitHubProvider:
                 break
         return ForkGateFacts(head_repo=head_repo, base_repo=base_repo, approval_state=state, **who)
 
-    def submit_approval(self, message: str) -> tuple[bool, int, str]:
+    def has_write_permission(self, login: str) -> bool:
+        """True only when the collaborator permission API gives *login* write access or higher on
+        this repository. Fails closed (see ``vcs/_permission.py``)."""
+        return has_write_permission(self.client, self.config.owner, self.config.repo, login)
+
+    def get_pr_author(self) -> str | None:
+        """The login of the pull request author, read fresh. ``None`` when it cannot be read."""
+        try:
+            resp = self.client.request("GET", self._pull_request_url())
+        except httpx.HTTPError as exc:
+            self._errors.append(f"get_pr_author: {type(exc).__name__}")
+            return None
+        if resp.status_code >= 400:
+            self._errors.append(f"get_pr_author: HTTP {resp.status_code}: {resp.text[:200]}")
+            return None
+        try:
+            user = resp.json().get("user")
+        except (ValueError, AttributeError):
+            self._errors.append("get_pr_author: unexpected response shape")
+            return None
+        login = user.get("login") if isinstance(user, dict) else None
+        if not isinstance(login, str) or not login:
+            self._errors.append("get_pr_author: the response has no author login")
+            return None
+        return login
+
+    def submit_approval(self, message: str, *, commit_id: str) -> tuple[bool, int, str]:
         """POST a standalone APPROVE review. Returns (ok, status, body_snippet).
+
+        GHSA-w78g-2cr2-mhpm: ``commit_id`` is required. It is the commit that the bot reviewed, so
+        the approval never lands on a newer head that nobody reviewed.
 
         A thin, lightweight primitive for the slash-command "approve on
         clear" path (issue #590): GitHub's REST API has no endpoint to
@@ -2827,9 +2876,8 @@ class GitHubProvider:
         path exists to post a whole findings summary (with an optional
         pre-APPROVE COMMENT review to carry inline comments GitHub disallows
         on an APPROVE payload) after a fresh analysis run. This primitive has
-        no findings to render and no inline comments to attach — it only
-        needs `commit_id` omitted (defaults to the PR's current head on
-        GitHub's side) and a short attribution body, mirroring
+        no findings to render and no inline comments to attach. It only
+        needs the pinned `commit_id` and a short attribution body, mirroring
         `dismiss_review`'s minimal-payload style.
 
         The `AI_APPROVAL_CEILING` guard (#858) lives caller-side, not here:
@@ -2840,7 +2888,7 @@ class GitHubProvider:
         resp = self.client.request(
             "POST",
             self._reviews_url(),
-            json_body={"body": message, "event": "APPROVE"},
+            json_body={"body": message, "event": "APPROVE", "commit_id": commit_id},
         )
         return resp.status_code < 400, resp.status_code, resp.text[:200]
 
