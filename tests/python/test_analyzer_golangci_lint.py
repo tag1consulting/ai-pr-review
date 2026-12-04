@@ -108,6 +108,28 @@ class TestRunGolangciLintGuards:
         assert not any(a.startswith("--out-format") for a in call_args)
         assert "--issues-exit-code=0" in call_args
 
+    def test_pr_config_is_not_used_and_go_is_locked_down(self, tmp_path: Path) -> None:
+        # GHSA-8f3w-g3p7-w3vj: a .golangci.yml in the pull request tree must not be read.
+        (tmp_path / "go.mod").write_text("module example.com/test\n\ngo 1.21\ntoolchain go1.99.0\n")
+        (tmp_path / ".golangci.yml").write_text("version: \"2\"\n")
+        go_file = tmp_path / "main.go"
+        go_file.write_text("package main\n")
+        with (
+            patch("ai_pr_review.analyzers.native.golangci_lint.shutil.which", return_value="/usr/bin/golangci-lint"),
+            patch(
+                "ai_pr_review.analyzers.native.golangci_lint.subprocess.run",
+                side_effect=_json_path_writer('{"Issues": []}'),
+            ) as mock_run,
+        ):
+            _run_golangci_lint(_make_cf([str(go_file)]), Path("/dev/null"))
+        argv = mock_run.call_args[0][0]
+        assert "--no-config" in argv
+        assert not any(a in ("-c", "--config") or a.startswith("--config=") for a in argv)
+        env = mock_run.call_args.kwargs["env"]
+        assert {k: env[k] for k in ("GOTOOLCHAIN", "GOWORK", "GOFLAGS", "CGO_ENABLED", "GOPROXY")} == {
+            "GOTOOLCHAIN": "local", "GOWORK": "off", "GOFLAGS": "-mod=readonly", "CGO_ENABLED": "0", "GOPROXY": "off",
+        }
+
 
 class TestRunGolangciLintFindings:
     def _run_with_fixture(self, fixture_name: str, tmp_path: Path) -> list:

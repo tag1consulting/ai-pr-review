@@ -28,6 +28,25 @@ _TIMEOUT_SECS = 120
 _HIGH_SEVERITY_LINTERS = frozenset({"errcheck", "govet", "staticcheck"})
 
 
+def _go_env() -> dict[str, str]:
+    """Go settings that keep the PR's module from choosing what the toolchain runs or fetches.
+
+    No toolchain switch from go.mod, no go.work, no change to go.mod, no cgo
+    (a cgo directive passes flags to the C compiler), and no module download.
+    A module whose dependencies are not already in the cache then fails to
+    load, and golangci-lint is skipped for it.
+    """
+    return {
+        # Go writes its build cache under HOME by default. Keep it in the temp HOME.
+        "GOCACHE": str(Path(run_home()) / "go-build"),
+        "GOTOOLCHAIN": "local",
+        "GOWORK": "off",
+        "GOFLAGS": "-mod=readonly",
+        "CGO_ENABLED": "0",
+        "GOPROXY": "off",
+    }
+
+
 def _find_module_root(go_files: list[str]) -> Path | None:
     """Walk up from the first Go file's directory to find go.mod."""
     candidate = Path(go_files[0]).resolve().parent
@@ -76,7 +95,9 @@ def _run_golangci_lint(changed_files: ChangedFiles, diff_file: Path) -> list[Fin
         try:
             result = subprocess.run(
                 [
-                    "golangci-lint", "run",
+                    # Never read .golangci.yml from the pull request tree (GHSA-8f3w-g3p7-w3vj).
+                    # A config can set output paths and load plugins. No base-ref config is used either.
+                    "golangci-lint", "run", "--no-config",
                     f"--output.json.path={json_path}",
                     "--issues-exit-code=0",
                     *patterns,
@@ -85,8 +106,7 @@ def _run_golangci_lint(changed_files: ChangedFiles, diff_file: Path) -> list[Fin
                 text=True,
                 timeout=_TIMEOUT_SECS,
                 cwd=str(module_root),
-                # Go writes its build cache under HOME by default. Keep it in the temp HOME.
-                env=tool_env(extra={"GOCACHE": str(Path(run_home()) / "go-build")}),
+                env=tool_env(extra=_go_env()),
             )
         except subprocess.TimeoutExpired as exc:
             logger.warning("[ai-pr-review] WARNING: golangci-lint timed out after %ss; skipping.", exc.timeout)
