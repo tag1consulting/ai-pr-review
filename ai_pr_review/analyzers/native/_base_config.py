@@ -70,7 +70,7 @@ def _ls_tree(directory: str) -> dict[str, str]:
     target = f"{directory}/" if directory else "."
     try:
         proc = subprocess.run(
-            ["git", *GIT_SAFE_ARGS, "ls-tree", treeish, "--", target],
+            ["git", *GIT_SAFE_ARGS, "ls-tree", "-z", treeish, "--", target],
             capture_output=True,
             text=True,
             timeout=_GIT_TIMEOUT_SECS,
@@ -86,7 +86,7 @@ def _ls_tree(directory: str) -> dict[str, str]:
         )
         return {}
     entries: dict[str, str] = {}
-    for line in proc.stdout.splitlines():
+    for line in proc.stdout.split("\0"):
         meta, sep, full = line.partition("\t")
         if not sep:
             continue

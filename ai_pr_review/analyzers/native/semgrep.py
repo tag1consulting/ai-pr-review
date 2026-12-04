@@ -15,6 +15,7 @@ import subprocess
 from pathlib import Path
 
 from ai_pr_review.analyzers._env import tool_env
+from ai_pr_review.analyzers.native import _base_config
 from ai_pr_review.findings.models import Finding
 from ai_pr_review.manifest import ChangedFiles
 
@@ -150,38 +151,49 @@ def _resolve_config() -> list[str]:
     """Return semgrep --config arguments in priority order.
 
     Priority:
-    1. SEMGREP_RULES env var (explicit config string, e.g. "p/ci")
-    2. .semgrep/ directory containing *.yml files
-    3. semgrep.yml in the current directory
+    1. SEMGREP_RULES env var (explicit config string, e.g. "p/ci"), set by the operator
+    2. .semgrep/*.yml on the base ref
+    3. semgrep.yml on the base ref
     4. --config=auto (network fetch fallback)
+
+    Rules are never read from the pull request tree (GHSA-8f3w-g3p7-w3vj). A PR
+    could otherwise replace the ruleset or choose the text of a finding. Base-ref
+    rule files are copied into a temp directory outside the workspace.
     """
     rules_env = os.environ.get("SEMGREP_RULES", "").strip()
     if rules_env:
         return ["--config", rules_env]
 
-    semgrep_dir = Path(".semgrep")
-    if semgrep_dir.is_dir():
-        yml_files = sorted(semgrep_dir.glob("*.yml"))
-        if yml_files:
-            args: list[str] = []
-            for yf in yml_files:
-                # Use a path relative to the CWD.
-                try:
-                    rel = yf.relative_to(Path.cwd())
-                    args += ["--config", str(rel)]
-                except ValueError:
-                    args += ["--config", str(yf)]
-            return args
+    rule_files: dict[str, str] = {}
+    for name in _base_config.list_base_dir(".semgrep"):
+        if name.endswith(".yml"):
+            text = _base_config.read_base_file(f".semgrep/{name}")
+            if text is not None:
+                rule_files[name] = text
+    if not rule_files:
+        text = _base_config.read_base_file("semgrep.yml")
+        if text is not None:
+            rule_files["semgrep.yml"] = text
+    if not rule_files:
+        return ["--config=auto"]
 
-    if Path("semgrep.yml").is_file():
-        return ["--config", "semgrep.yml"]
-
-    return ["--config=auto"]
+    try:
+        rules_dir = _base_config.config_dir("semgrep")
+        args: list[str] = []
+        for name, text in rule_files.items():
+            path = rules_dir / name
+            path.write_text(text, encoding="utf-8")
+            args += ["--config", str(path)]
+    except OSError as exc:
+        logger.warning("[ai-pr-review] WARNING: could not write the base-ref semgrep rules: %s; using --config=auto.", exc)
+        return ["--config=auto"]
+    return args
 
 
 def _run_semgrep(changed_files: ChangedFiles, diff_file: Path) -> list[Finding]:
     """Run semgrep on changed files and return Finding instances."""
-    target_files = [f for f in changed_files.all_files if Path(f).is_file()]
+    # A symlink is never a target: semgrep exits 2 on one and the whole run is lost.
+    target_files = [f for f in changed_files.all_files if Path(f).is_file() and not Path(f).is_symlink()]
     if not target_files:
         return []
 
