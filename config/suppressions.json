@@ -1,25 +1,29 @@
 [
   {
     "id": "self-action-pin-not-supply-chain-risk",
-    "reason": "tag1consulting/ai-pr-review referencing itself (@main, a tag, or a SHA) is not a supply-chain risk \u2014 it IS the action being run. Flagging the tool's own canonical invocation as an unpinned third-party dependency is a false positive.",
+    "reason": "A workflow that runs tag1consulting/ai-pr-review (at @main, a tag, or a SHA) refers to the action that is running the review. That is not a third-party supply-chain risk. Anchored to a workflow file under .github/workflows/ and to a flagged line that is exactly a 'uses: tag1consulting/ai-pr-review...@<ref>' line (GHSA-2p82-w46c-x48v). A finding on any other line, or in any other file, is kept even when its text names the action.",
     "match": {
-      "pattern": "tag1consulting/ai-pr-review"
+      "file": "^\\.github/workflows/[^/]+\\.ya?ml$",
+      "pattern": "tag1consulting/ai-pr-review",
+      "line_text": "^\\s*(-\\s+)?uses:\\s*[\"']?tag1consulting/ai-pr-review(/[A-Za-z0-9._-]+)*@[A-Za-z0-9._/-]+[\"']?\\s*(#.*)?$"
     }
   },
   {
     "id": "ai-review-yml-action-pin-false-positive",
-    "reason": "uses: tag1consulting/ai-pr-review@main in ai-review.yml (this repo's own workflow) or ai-pr-review.yml (the documented consumer filename, e.g. examples/workflows/pr-review.yml) is intentional. Consumers deliberately pin to @main (or a tag/SHA) for this specific action. Flagging it as a supply-chain risk is a false positive \u2014 the action is the reviewed tool itself or is a known trusted dependency. The file pattern was originally 'ai-review.yml' only, which is not a substring of the documented consumer filename 'ai-pr-review.yml' (the 'pr-' breaks it) \u2014 confirmed dead against the real-world case on tag1consulting/timebot#9; broadened to match both.",
+    "reason": "A finding that calls the 'uses: tag1consulting/ai-pr-review@main' step unpinned or a supply-chain risk is a false positive. Consumers pin this action to @main, a tag or a SHA on purpose. Anchored to a workflow file under .github/workflows/ and to a flagged line that is exactly the self-action 'uses:' line (GHSA-2p82-w46c-x48v), so a finding about an unpinned third-party action in the same file is kept.",
     "match": {
-      "file": "ai-pr-review\\.yml|ai-review\\.yml",
-      "pattern": "floating branch|unpinned|supply.chain|pin.*@main|@main.*pin|commit sha|immutable"
+      "file": "^\\.github/workflows/[^/]+\\.ya?ml$",
+      "pattern": "floating branch|unpinned|supply.chain|pin.*@main|@main.*pin|commit sha|immutable",
+      "line_text": "^\\s*(-\\s+)?uses:\\s*[\"']?tag1consulting/ai-pr-review(/[A-Za-z0-9._-]+)*@[A-Za-z0-9._/-]+[\"']?\\s*(#.*)?$"
     }
   },
   {
     "id": "self-action-mutable-tag-semgrep-false-positive",
-    "reason": "semgrep's yaml.github-actions.security.github-actions-mutable-action-tag rule flags 'uses: tag1consulting/ai-pr-review/...@main' in consumer workflows as a supply-chain risk. This is intentional and accepted by policy (issue #491, commit d4f6642): ai-pr-review referencing itself is not a third-party dependency, and the project deliberately keeps @main for dogfooding/canary purposes rather than pinning. The existing self-action-pin-not-supply-chain-risk rule (pattern: tag1consulting/ai-pr-review) can never match this specific finding because run-semgrep/analyzers/native/semgrep.py builds the finding text as \"{check_id}: {message}\" and discards the source line \u2014 the action name is never present in the finding text for a semgrep-sourced finding. This rule matches on the check_id instead, which IS present and is a stable, deterministic semgrep rule ID (not LLM-authored text). Scoped to the ai-pr-review workflow file itself via the file match so this does not suppress the same generic rule for genuine third-party actions elsewhere.",
+    "reason": "semgrep's yaml.github-actions.security.github-actions-mutable-action-tag rule flags 'uses: tag1consulting/ai-pr-review/...@main' in consumer workflows. That is accepted by policy (issue #491). The semgrep finding text is '{check_id}: {message}' and does not quote the source line, so this rule matches the check id and reads the flagged line from the checkout. It applies only when that line is exactly the self-action 'uses:' line in a workflow file under .github/workflows/ (GHSA-2p82-w46c-x48v). The same semgrep rule on any third-party action is kept.",
     "match": {
-      "file": "ai-pr-review\\.yml|ai-review\\.yml",
-      "pattern": "github-actions-mutable-action-tag"
+      "file": "^\\.github/workflows/[^/]+\\.ya?ml$",
+      "pattern": "github-actions-mutable-action-tag",
+      "line_text": "^\\s*(-\\s+)?uses:\\s*[\"']?tag1consulting/ai-pr-review(/[A-Za-z0-9._-]+)*@[A-Za-z0-9._/-]+[\"']?\\s*(#.*)?$"
     }
   },
   {
@@ -37,13 +41,6 @@
     }
   },
   {
-    "id": "echo-zero-safe-default",
-    "reason": "Intentional: || echo '0' in arithmetic contexts provides a safe default when grep finds no match. Defaulting to 0 lines does not suppress any review output \u2014 it is the conservative path.",
-    "match": {
-      "pattern": "silently default.*0|default.*0.*echo|echo.*0.*safe|safe.*default.*0"
-    }
-  },
-  {
     "id": "merge-findings-skip-intentional",
     "reason": "Intentional: merge_findings skipping a corrupt batch with WARNING is by design. Aborting the entire review on one bad batch is worse than losing one agent's findings.",
     "match": {
@@ -55,13 +52,6 @@
     "reason": "Intentional: || echo '[]' on shellcheck failure is graceful degradation. Shellcheck is a nice-to-have lint pass; its failure should not block the AI review.",
     "match": {
       "pattern": "\\[\\].*shellcheck|shellcheck.*\\[\\]|shellcheck.*fallback|fallback.*shellcheck"
-    }
-  },
-  {
-    "id": "marker-prefix-jq-interpolation",
-    "reason": "MARKER_PREFIX is a hardcoded constant (<!-- ai-pr-review-summary) containing no jq metacharacters. gh api does not support --arg, so shell interpolation into --jq is the only option. The interpolation is safe for this controlled value.",
-    "match": {
-      "pattern": "MARKER_PREFIX.*jq|jq.*MARKER_PREFIX|marker.*interpolat|interpolat.*marker|fragile.*marker|marker.*fragile"
     }
   },
   {

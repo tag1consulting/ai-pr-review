@@ -30,5 +30,19 @@
       "line": 117,
       "pattern": "dangerous-subprocess-use-tainted-env-args"
     }
+  },
+  {
+    "id": "echo-zero-safe-default",
+    "reason": "Intentional: || echo '0' in arithmetic contexts provides a safe default when grep finds no match. Defaulting to 0 lines does not suppress any review output. It is the conservative path. Moved from the shipped global list in v2.26.0 because it is specific to this repository.",
+    "match": {
+      "pattern": "silently default.*0|default.*0.*echo|echo.*0.*safe|safe.*default.*0"
+    }
+  },
+  {
+    "id": "marker-prefix-jq-interpolation",
+    "reason": "MARKER_PREFIX is a hardcoded constant (<!-- ai-pr-review-summary) containing no jq metacharacters. gh api does not support --arg, so shell interpolation into --jq is the only option. The interpolation is safe for this controlled value. Moved from the shipped global list in v2.26.0 because it is specific to this repository.",
+    "match": {
+      "pattern": "MARKER_PREFIX.*jq|jq.*MARKER_PREFIX|marker.*interpolat|interpolat.*marker|fragile.*marker|marker.*fragile"
+    }
   }
 ]

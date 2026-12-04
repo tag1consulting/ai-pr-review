@@ -21,10 +21,10 @@ Security (issue #869): by default the policy file is loaded from the PR's
 *base* ref via ``git show origin/{base_ref}:.github/ai-pr-review/policy.yml``
 — never from the checked-out working tree, which on a PR is
 attacker-controlled. A malicious PR must not be able to edit its own policy
-file to disable review agents on itself. This is a stricter trust model than
-the pre-existing ``.github/ai-pr-review/suppressions.json`` (loaded from the
-working tree by ``ai_pr_review.findings.suppress``), which is a narrower,
-lower-severity gap tracked separately.
+file to disable review agents on itself. The local suppressions file uses the
+same rule through ``trusted_config_source`` and ``read_trusted_repo_file``
+(GHSA-2p82-w46c-x48v). A gated fork run always reads both from the base ref
+(#1120).
 
 That base-ref read only closes a real gap when the *workflow itself* is
 base-controlled, i.e. GitHub ``pull_request_target``. Under the far more
@@ -316,6 +316,48 @@ def read_repo_file(
     if not base_ref:
         return None
     return _git_show_policy_path(workspace, base_ref, path)
+
+
+def trusted_config_source(configured: str, *, gated: bool) -> str:
+    """The source a run reads its repo config files from: ``"base-ref"`` or ``"workspace"``.
+
+    One rule for policy.yml and the local suppressions file (GHSA-2p82-w46c-x48v, #1120).
+    The default is ``"base-ref"``. ``"workspace"`` applies only when the operator sets
+    ``AI_POLICY_SOURCE=workspace``. A gated fork run always uses ``"base-ref"``, because the
+    fork tree is the fork author's content. An unknown value falls back to ``"base-ref"``.
+    """
+    source = configured if configured in ("base-ref", "workspace") else "base-ref"
+    if gated and source != "base-ref":
+        print(
+            "INFO: fork pull request: repo config (policy.yml, suppressions.json) is read "
+            f"from the base ref. policy-source={source} does not apply to a fork run.",
+            file=sys.stderr,
+        )
+        return "base-ref"
+    return source
+
+
+def read_trusted_repo_file(
+    candidates: Sequence[str], *, workspace: str, base_ref: str, source: str = "base-ref"
+) -> tuple[str | None, str | None]:
+    """Read the first existing candidate path by the policy.yml rule.
+
+    ``source`` comes from ``trusted_config_source``. ``"base-ref"`` reads
+    ``refs/remotes/origin/{base_ref}``, so a pull request cannot change what is read.
+    Returns ``(text, path)``, or ``(None, None)`` when no candidate exists. The
+    candidates are never merged. A fallback (non-first) hit logs one INFO line.
+    """
+    for i, path in enumerate(candidates):
+        text = read_repo_file(path, workspace=workspace, base_ref=base_ref, source=source)
+        if text is None:
+            continue
+        if i > 0:
+            print(
+                f"INFO: loaded {path} from a legacy path. The preferred location is {candidates[0]}.",
+                file=sys.stderr,
+            )
+        return text, path
+    return None, None
 
 
 def _read_workspace_policy_path(workspace: str, path: str) -> str | None:

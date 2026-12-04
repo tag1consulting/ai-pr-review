@@ -189,7 +189,7 @@ def test_a_bad_regex_drops_only_that_rule(tmp_path: Path, capsys: pytest.Capture
     _rules_file(script / "config", [_rule("global-ok", "needle")])
     ws = tmp_path / "ws"
     _rules_file(ws / ".ai-pr-review", [_rule("bad", "("), _rule("local-ok", "other")])
-    rules = load_rules(str(script), workspace=str(ws))
+    rules = load_rules(str(script), workspace=str(ws), local_source="workspace")
     assert [r.id for r in rules] == ["global-ok", "local-ok"]
     err = capsys.readouterr().err
     assert "'bad'" in err and "The other rules stay" in err
@@ -210,8 +210,8 @@ def _base_ref_repo(tmp_path: Path) -> Path:
     _git(ws, "add", ".")
     _git(ws, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base")
     _git(ws, "update-ref", "refs/remotes/origin/main", "HEAD")
-    # The fork tree rewrites the file and adds a rule that would silence everything.
-    _rules_file(ws / ".ai-pr-review", [_rule("fork-rule", ".*")])
+    # The fork tree rewrites the file with a rule of its own.
+    _rules_file(ws / ".ai-pr-review", [_rule("fork-rule", "needle")])
     return ws
 
 
@@ -219,8 +219,8 @@ def test_a_fork_run_reads_local_suppressions_from_the_base_ref_not_the_tree(tmp_
     ws = _base_ref_repo(tmp_path)
     script = tmp_path / "script"
     _rules_file(script / "config", [])
-    from_tree = load_rules(str(script), workspace=str(ws))
-    assert [r.id for r in from_tree] == ["fork-rule"]  # a normal run keeps reading the workspace
+    from_tree = load_rules(str(script), workspace=str(ws), local_source="workspace")
+    assert [r.id for r in from_tree] == ["fork-rule"]  # only the workspace source reads the tree
     from_base = load_rules(str(script), workspace=str(ws), base_ref="main", local_source="base-ref")
     assert [r.id for r in from_base] == ["base-rule"]
 
@@ -437,7 +437,7 @@ async def test_the_runtime_passes_the_fork_arguments_and_names_the_skipped_analy
         result = await _build(_provider(association), tmp_path)
     assert isinstance(result, ReviewRuntime)
     assert run_mock.await_args.kwargs["fork_run"] is fork
-    assert load_mock.call_args.kwargs["local_source"] == ("base-ref" if fork else "workspace")
+    assert load_mock.call_args.kwargs["local_source"] == "base-ref"  # the default for every run
     assert load_mock.call_args.kwargs["base_ref"] == "main"
     notice = result.not_reviewed_notice
     assert ("`eslint`" in notice and "`shellcheck`" in notice and "`ruff`" not in notice) is fork
