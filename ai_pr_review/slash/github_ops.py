@@ -524,14 +524,37 @@ def _dismiss_if_all_resolved(
     return True, errors
 
 
+_SELF_APPROVE_NOTE = (
+    " The pull request author cannot approve their own pull request, so the PR was not approved."
+)
+_FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def _reviewed_commit(reviews: Sequence[dict[str, Any]]) -> str | None:
+    """The commit the bot reviewed last: the `commit_id` of the newest bot
+    review (highest id) with a non-empty body. `None` when that review has no
+    full commit id, so the caller refuses to approve."""
+    with_body = [
+        r for r in reviews
+        if isinstance(r.get("id"), int) and isinstance(r.get("body"), str) and r["body"].strip()
+    ]
+    if not with_body:
+        return None
+    commit = max(with_body, key=lambda r: r["id"]).get("commit_id")
+    if isinstance(commit, str) and _FULL_SHA_RE.fullmatch(commit):
+        return commit
+    return None
+
+
 def _approve_if_pr_fully_resolved(
     provider: GitHubProvider,
     threads: Sequence[dict[str, Any]],
     *,
     approve_allowed: bool,
+    actor: str,
     dismiss_message: str,
     approve_message: str,
-) -> tuple[bool, list[str]]:
+) -> tuple[bool, list[str], str]:
     """Approve the PR iff EVERY active bot-authored `CHANGES_REQUESTED` review
     has zero unresolved findings left — not just the review whose thread the
     caller just resolved (issue #590).
@@ -571,9 +594,18 @@ def _approve_if_pr_fully_resolved(
     will show up as a new CHANGES_REQUESTED review (or new unresolved threads
     on an existing one) and abort the approve.
 
-    Returns `(approved, errors)`. Never dismisses or approves if any bot
-    review fetch/list call fails (fails closed, matching
-    `_dismiss_if_all_resolved`'s get_review_state failure handling).
+    GHSA-w78g-2cr2-mhpm adds two checks, both before any review is dismissed.
+    The PR author can never approve their own PR: when `actor` is the PR
+    author, the approve step is refused and the caller falls back to the
+    plain dismiss. When the author cannot be read, the step is refused too.
+    The APPROVE is pinned to the reviewed commit: the `commit_id` of the
+    newest bot review with a body. A review list with no usable `commit_id`
+    refuses the step.
+
+    Returns `(approved, errors, refusal)`. `refusal` is a short reply note
+    when one of the checks above refused the step, else "". Never dismisses
+    or approves if any bot review fetch/list call fails (fails closed,
+    matching `_dismiss_if_all_resolved`'s get_review_state failure handling).
 
     Scope note: "fully resolved" is measured by unresolved *inline thread*
     count only, same as `_dismiss_stale_reviews`'s existing PR-wide
@@ -587,7 +619,7 @@ def _approve_if_pr_fully_resolved(
     unique to the approve path.
     """
     if not approve_allowed:
-        return False, []
+        return False, [], ""
 
     errors: list[str] = []
 
@@ -606,13 +638,26 @@ def _approve_if_pr_fully_resolved(
         # review (e.g. this call is racing a state we don't own) or it was
         # already cleared by a prior call. Silent no-op, matching
         # _dismiss_if_all_resolved's "already not CHANGES_REQUESTED" skip.
-        return False, errors
+        return False, errors, ""
 
     for rid in cr_review_ids:
         if unresolved_by_review.get(int(rid), 0) > 0:
             # At least one CHANGES_REQUESTED review still has our own
             # unresolved findings -- not all-clear PR-wide yet.
-            return False, errors
+            return False, errors, ""
+
+    # GHSA-w78g-2cr2-mhpm: both checks run before the first dismissal, so a
+    # refusal leaves every review as it was.
+    pr_author = provider.get_pr_author()
+    if pr_author is None:
+        # get_pr_author already put the cause in provider._errors, which the caller drains.
+        return False, errors, ""
+    if actor.casefold() == pr_author.casefold():
+        return False, errors, _SELF_APPROVE_NOTE
+    reviewed_sha = _reviewed_commit(reviews)
+    if reviewed_sha is None:
+        errors.append("no bot review names a full reviewed commit id, skipping approve")
+        return False, errors, ""
 
     dismissed_ids: list[int] = []
     for rid in cr_review_ids:
@@ -625,22 +670,22 @@ def _approve_if_pr_fully_resolved(
         state = provider.get_review_state(int(rid))
         if state is None:
             errors.append(f"get_review_state {rid}: could not verify review state, skipping approve")
-            return False, errors
+            return False, errors, ""
         if state != "CHANGES_REQUESTED":
             continue
         ok, status, body_snippet = provider.dismiss_review(int(rid), dismiss_message)
         if not ok:
             errors.append(f"dismiss review {rid}: HTTP {status}: {body_snippet}")
-            return False, errors
+            return False, errors, ""
         dismissed_ids.append(int(rid))
 
     if not dismissed_ids:
         # Every CR review flipped state under us between the list and the
         # per-review re-check (e.g. dismissed by a concurrent run) -- nothing
         # left for us to approve over.
-        return False, errors
+        return False, errors, ""
 
-    ok, status, body_snippet = provider.submit_approval(approve_message)
+    ok, status, body_snippet = provider.submit_approval(approve_message, commit_id=reviewed_sha)
     if not ok:
         # dismissed_ids were already committed via real dismiss_review() API
         # calls above and cannot be rolled back -- name them so the caller's
@@ -650,8 +695,8 @@ def _approve_if_pr_fully_resolved(
             f"submit_approval: HTTP {status}: {body_snippet} "
             f"(reviews already dismissed without a completed approval: {dismissed_ids})"
         )
-        return False, errors
-    return True, errors
+        return False, errors, ""
+    return True, errors, ""
 
 
 def dismiss_by_finding_id(
@@ -824,6 +869,7 @@ def dismiss_by_finding_id(
 
     review_dismissed = False
     pr_approved = False
+    approve_refusal = ""
     review_id = _thread_review_id(target_thread)
     if resolved:
         _record_verdict(
@@ -846,10 +892,11 @@ def dismiss_by_finding_id(
         # no-op and falls through to the existing per-review dismiss so the
         # normal (non-approving) dismiss behavior is unaffected.
         if approve_allowed:
-            pr_approved, approve_errors = _approve_if_pr_fully_resolved(
+            pr_approved, approve_errors, approve_refusal = _approve_if_pr_fully_resolved(
                 provider,
                 threads,
                 approve_allowed=approve_allowed,
+                actor=actor,
                 dismiss_message="Superseded: all findings resolved via slash command.",
                 approve_message=f"@{actor} cleared the last active finding via `/ai-pr-review {command}`.",
             )
@@ -898,6 +945,7 @@ def dismiss_by_finding_id(
             f"@{actor} marked **F{finding_id}** as `{command}`{sha_citation} "
             "and resolved the thread."
         )
+        reply += approve_refusal
         if command == "fixed":
             reply += _FIXED_NO_APPROVE_NOTE
     else:
@@ -1084,6 +1132,7 @@ def dismiss_inline_reply(
 
     review_dismissed = False
     pr_approved = False
+    approve_refusal = ""
     target_review_id = review_id if review_id is not None else _thread_review_id(target_thread)
     if resolved:
         # Verdict recording (best-effort, see _record_verdict): this function
@@ -1142,10 +1191,11 @@ def dismiss_inline_reply(
         # making cr_review_ids empty and the approve never fire even in the
         # common single-outstanding-review case.
         if approve_allowed:
-            pr_approved, approve_errors = _approve_if_pr_fully_resolved(
+            pr_approved, approve_errors, approve_refusal = _approve_if_pr_fully_resolved(
                 provider,
                 threads,
                 approve_allowed=approve_allowed,
+                actor=actor,
                 dismiss_message="Superseded: all findings resolved via slash command.",
                 approve_message=f"@{actor} cleared the last active finding via `/ai-pr-review {command}`.",
             )
@@ -1185,6 +1235,7 @@ def dismiss_inline_reply(
         )
     elif resolved:
         reply = f"@{actor} marked as `{command}`{sha_citation} and resolved the thread."
+        reply += approve_refusal
         if command == "fixed":
             reply += _FIXED_NO_APPROVE_NOTE
     else:

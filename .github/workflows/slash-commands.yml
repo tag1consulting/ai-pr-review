@@ -445,15 +445,19 @@ jobs:
   #
   # Verify the commenter's standing via the API instead. The two jobs that can
   # fire on review comments (feedback-command, dismiss-finding) gate on these
-  # outputs rather than inputs.comment-author-association. The issue_comment-only
-  # jobs (handle-command, dismiss-body-finding) keep trusting the event field,
-  # which is reliable for that event type.
+  # outputs rather than inputs.comment-author-association.
+  #
+  # GHSA-w78g-2cr2-mhpm: COLLABORATOR also covers read and triage roles, so the
+  # issue_comment jobs (handle-command, dismiss-body-finding) trust the event
+  # field only for OWNER and MEMBER. Any other commenter needs is_collab, which
+  # means write, maintain or admin from the collaborator permission API. The
+  # engine applies the same rule (ai_pr_review/vcs/_permission.py).
   authorize:
     if: startsWith(inputs.comment-body, '/ai-pr-review')
     runs-on: ubuntu-latest
     outputs:
       is_member: ${{ steps.check.outputs.is_member }}   # OWNER/MEMBER equivalent
-      is_collab: ${{ steps.check.outputs.is_collab }}   # + COLLABORATOR (write/admin)
+      is_collab: ${{ steps.check.outputs.is_collab }}   # + write, maintain or admin
     steps:
       - name: Resolve commenter standing via API
         id: check
@@ -476,11 +480,12 @@ jobs:
             is_member=true
             is_collab=true
           else
-            # COLLABORATOR equivalent: write or admin permission on the repo.
+            # Write access or higher on the repo. The API maps maintain to write.
+            # Read, triage and any lookup failure deny.
             perm=$(gh api "repos/${REPO}/collaborators/${ACTOR}/permission" \
                      --jq '.permission' 2>/dev/null || echo none)
             case "${perm}" in
-              write|admin) is_collab=true ;;
+              write|maintain|admin) is_collab=true ;;
             esac
           fi
           echo "is_member=${is_member}" >> "$GITHUB_OUTPUT"
@@ -488,11 +493,15 @@ jobs:
           echo "authorize: actor=${ACTOR} member=${is_member} collab=${is_collab}"
 
   handle-command:
+    needs: authorize
+    # GHSA-w78g-2cr2-mhpm: OWNER and MEMBER pass on the event field. Anyone else
+    # (a COLLABORATOR of any role, for example) needs write access from the API.
     if: |
       inputs.event-name == 'issue_comment' &&
       inputs.is-pull-request == 'true' &&
       startsWith(inputs.comment-body, '/ai-pr-review') &&
-      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), inputs.comment-author-association)
+      (contains(fromJSON('["OWNER","MEMBER"]'), inputs.comment-author-association) ||
+       needs.authorize.outputs.is_collab == 'true')
     runs-on: ubuntu-latest
     outputs:
       command: ${{ steps.cmd.outputs.command }}
@@ -609,7 +618,7 @@ jobs:
           - `/ai-pr-review rescan` — force full diff re-review
           - `/ai-pr-review review-full` — run all agents (full mode). `/ai-pr-review full` is an alias
           - `/ai-pr-review skip` — suppress the next automated review
-          - `/ai-pr-review dismiss` — reply to an **inline** finding to mark it as a false positive (resolves that thread; dismisses the review when all threads are resolved; approves the PR if that clears the last active finding and you are OWNER/MEMBER)
+          - `/ai-pr-review dismiss`: reply to an **inline** finding to mark it as a false positive. It resolves that thread, dismisses the review when all threads are resolved, and approves the PR if that clears the last active finding and you are an org member who is not the PR author
           - `/ai-pr-review dismiss F<n>` — dismiss a **body-level** finding by its stable ID (e.g. `/ai-pr-review dismiss F1`); IDs appear in the **`### Findings not attached to specific lines`** section. IDs are stable across review cycles — `F1` always refers to the same finding on this PR.
           - `/ai-pr-review false-positive [F<n>] [reason]` — record finding as false positive in the learning loop; use `F<n>` for body-level findings; a reply on an inline finding also resolves the thread and dismisses/approves like `dismiss`
           - `/ai-pr-review wont-fix [F<n>] [reason]` — record finding as intentional in the learning loop; use `F<n>` for body-level findings; a reply on an inline finding also resolves the thread and dismisses/approves like `dismiss`
@@ -808,8 +817,9 @@ jobs:
       inputs.event-name == 'issue_comment' &&
       inputs.is-pull-request == 'true' &&
       contains(fromJSON('["dismiss","false-positive","wont-fix","fixed","explain","revise"]'), needs.handle-command.outputs.command) &&
-      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), inputs.comment-author-association)
-    needs: handle-command
+      (contains(fromJSON('["OWNER","MEMBER"]'), inputs.comment-author-association) ||
+       needs.authorize.outputs.is_collab == 'true')
+    needs: [authorize, handle-command]
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/tag1consulting/ai-pr-review:${{ inputs.image-tag }}
@@ -1277,6 +1287,9 @@ jobs:
           # unreliable on pull_request_review_comment (see the authorize job
           # / #732) -- the same reason this job's own admission gate above
           # trusts is_collab instead of comment-author-association.
+          # GHSA-w78g-2cr2-mhpm: the engine also refuses the approve step when
+          # the commenter is the PR author, and pins the APPROVE to the
+          # reviewed commit.
           SLASH_APPROVE_ALLOWED: ${{ needs.authorize.outputs.is_member }}
           SLASH_FEEDBACK_WRITE_ALLOWED: ${{ needs.authorize.outputs.is_member }}
           # #858: this step runs the CLI directly, not through

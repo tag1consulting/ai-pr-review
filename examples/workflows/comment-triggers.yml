@@ -50,7 +50,13 @@
 #   - GH_TOKEN secret: a PAT with repo scope (classic) or pull_requests:write +
 #     metadata:read (fine-grained). GITHUB_TOKEN cannot resolve review threads
 #     from pull_request_review_comment events: the dismiss command requires a PAT.
-#   - Only users with write access to this repo can trigger commands
+#   - Who can run commands (GHSA-w78g-2cr2-mhpm): org members, and users with
+#     write, maintain or admin access to this repo. The reusable workflow checks
+#     the access with the GitHub API. A read or triage collaborator cannot run
+#     commands. The PR author cannot approve their own PR with a command. An
+#     APPROVE from a command is pinned to the commit that the bot reviewed. Only
+#     a user with write access can resume a paused fork PR with a rescan.
+#     If you copied an older version of this file, update your copy.
 #
 # Optional repo variables (Settings -> Variables -> New repository variable):
 #   AI_REVIEW_ANALYZERS: allowlist of analyzers to run (comma-separated)
@@ -90,10 +96,12 @@ permissions:
 
 jobs:
   slash-commands:
-    # Gate: only fire on /ai-pr-review comments on PRs. author_association is
-    # unreliable on pull_request_review_comment webhooks (see #732), so it gates
-    # only the issue_comment path (where it's reliable); review comments pass
-    # through to the reusable workflow's `authorize` job, which verifies via API.
+    # Prefilter: only fire on /ai-pr-review comments on PRs. author_association
+    # is unreliable on pull_request_review_comment webhooks (see #732), so it
+    # filters only the issue_comment path. It is not the access check.
+    # COLLABORATOR also covers read and triage roles. The reusable workflow's
+    # `authorize` job checks write access with the API for every commenter
+    # that is not OWNER or MEMBER (GHSA-w78g-2cr2-mhpm).
     if: >-
       startsWith(github.event.comment.body, '/ai-pr-review') &&
       (

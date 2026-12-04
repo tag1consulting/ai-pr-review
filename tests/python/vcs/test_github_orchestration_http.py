@@ -402,6 +402,8 @@ def test_dismiss_by_finding_id_inline_duplicate_thread_resolves_the_open_one() -
 
     def handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
+        if (pr := _pr_author_response(req)) is not None:
+            return pr
         if req.method == "GET" and url.endswith("/reviews/41"):
             return httpx.Response(200, json={"id": 41, "state": "CHANGES_REQUESTED"})
         if req.method == "GET" and "/reviews" in url:
@@ -446,6 +448,8 @@ def test_dismiss_by_finding_id_inline_duplicate_thread_all_resolved_is_noop_succ
 
     def handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
+        if (pr := _pr_author_response(req)) is not None:
+            return pr
         if req.method == "GET" and url.endswith("/reviews/41"):
             return httpx.Response(200, json={"id": 41, "state": "CHANGES_REQUESTED"})
         if req.method == "GET" and "/reviews" in url:
@@ -500,6 +504,8 @@ def test_dismiss_by_finding_id_inline_legacy_markerless_duplicate_not_confused_w
 
     def handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
+        if (pr := _pr_author_response(req)) is not None:
+            return pr
         if req.method == "GET" and url.endswith("/reviews/41"):
             return httpx.Response(200, json={"id": 41, "state": "CHANGES_REQUESTED"})
         if req.method == "GET" and "/reviews" in url:
@@ -551,6 +557,8 @@ def test_dismiss_by_finding_id_inline_matches_via_prior_fingerprint_after_fuzzy_
 
     def handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
+        if (pr := _pr_author_response(req)) is not None:
+            return pr
         if req.method == "GET" and url.endswith("/reviews/41"):
             return httpx.Response(200, json={"id": 41, "state": "CHANGES_REQUESTED"})
         if req.method == "GET" and "/reviews" in url:
@@ -583,6 +591,8 @@ def test_dismiss_by_finding_id_inline_analyzer_source_gets_suppression_hint() ->
 
     def handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
+        if (pr := _pr_author_response(req)) is not None:
+            return pr
         if req.method == "GET" and url.endswith("/reviews/41"):
             return httpx.Response(200, json={"id": 41, "state": "CHANGES_REQUESTED"})
         if req.method == "GET" and "/reviews" in url:
@@ -613,6 +623,8 @@ def test_dismiss_by_finding_id_inline_agent_source_no_suppression_hint() -> None
 
     def handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
+        if (pr := _pr_author_response(req)) is not None:
+            return pr
         if req.method == "GET" and url.endswith("/reviews/41"):
             return httpx.Response(200, json={"id": 41, "state": "CHANGES_REQUESTED"})
         if req.method == "GET" and "/reviews" in url:
@@ -653,6 +665,8 @@ def test_dismiss_by_finding_id_skips_dismiss_when_review_already_dismissed() -> 
 
     def handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
+        if (pr := _pr_author_response(req)) is not None:
+            return pr
         if req.method == "GET" and url.endswith("/reviews/41"):
             return httpx.Response(200, json={"id": 41, "state": "DISMISSED"})
         if req.method == "GET" and "/reviews" in url:
@@ -687,6 +701,8 @@ def test_dismiss_by_finding_id_state_fetch_failure_fails_closed() -> None:
 
     def handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
+        if (pr := _pr_author_response(req)) is not None:
+            return pr
         if req.method == "GET" and url.endswith("/reviews/41"):
             return httpx.Response(404, text="Not Found")
         if req.method == "GET" and "/reviews" in url:
@@ -1215,12 +1231,12 @@ def test_submit_approval_happy_path() -> None:
             assert body["event"] == "APPROVE"
             assert body["body"] == "all clear"
             assert "comments" not in body
-            assert "commit_id" not in body
+            assert body["commit_id"] == "a" * 40
             return httpx.Response(200, json={"id": 999, "state": "APPROVED"})
         return httpx.Response(404)
 
     prov, _ = _make_provider(handler)
-    ok, status, _ = prov.submit_approval("all clear")
+    ok, status, _ = prov.submit_approval("all clear", commit_id="a" * 40)
 
     assert ok is True
     assert status == 200
@@ -1231,7 +1247,7 @@ def test_submit_approval_http_error_surfaces() -> None:
         return httpx.Response(422, text="Validation failed")
 
     prov, _ = _make_provider(handler)
-    ok, status, body_snippet = prov.submit_approval("all clear")
+    ok, status, body_snippet = prov.submit_approval("all clear", commit_id="a" * 40)
 
     assert ok is False
     assert status == 422
@@ -1243,8 +1259,18 @@ def test_submit_approval_http_error_surfaces() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _cr_review(rid: int, body: str = "") -> dict:
-    return {"id": rid, "state": "CHANGES_REQUESTED", "user": {"login": "github-actions[bot]"}, "body": body}
+def _cr_review(rid: int, body: str = "review") -> dict:
+    return {
+        "id": rid, "state": "CHANGES_REQUESTED", "user": {"login": "github-actions[bot]"}, "body": body,
+        "commit_id": "a" * 40,
+    }
+
+
+def _pr_author_response(req: httpx.Request) -> httpx.Response | None:
+    """GHSA-w78g-2cr2-mhpm: the approve step reads the PR author before it dismisses anything."""
+    if req.method == "GET" and req.url.path == "/repos/o/r/pulls/1":
+        return httpx.Response(200, json={"user": {"login": "pr-author"}})
+    return None
 
 
 @dataclass
@@ -1295,6 +1321,8 @@ def test_dismiss_inline_reply_approves_when_last_review_cleared() -> None:
 
     def handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
+        if (pr := _pr_author_response(req)) is not None:
+            return pr
         if req.method == "GET" and url.endswith("/reviews/41"):
             s = state.state(41)
             return httpx.Response(200, json={"id": 41, "state": s})
@@ -1343,6 +1371,8 @@ def test_approve_partial_failure_surfaces_dismissed_ids_when_submit_approval_fai
 
     def handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
+        if (pr := _pr_author_response(req)) is not None:
+            return pr
         if req.method == "GET" and url.endswith("/reviews/41"):
             return httpx.Response(200, json={"id": 41, "state": state.state(41)})
         if req.method == "GET" and "/reviews" in url:
@@ -1390,6 +1420,8 @@ def test_dismiss_inline_reply_no_approve_when_other_cr_review_still_open() -> No
 
     def handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
+        if (pr := _pr_author_response(req)) is not None:
+            return pr
         if req.method == "GET" and url.endswith("/reviews/41"):
             return httpx.Response(200, json={"id": 41, "state": state.state(41)})
         if req.method == "GET" and "/reviews" in url:
@@ -1475,6 +1507,8 @@ def test_dismiss_by_finding_id_approves_when_last_review_cleared() -> None:
 
     def handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
+        if (pr := _pr_author_response(req)) is not None:
+            return pr
         if req.method == "GET" and url.endswith("/reviews/41"):
             return httpx.Response(200, json={"id": 41, "state": state.state(41)})
         if req.method == "GET" and "/reviews" in url:
@@ -1517,6 +1551,8 @@ def test_approve_race_guard_review_flips_state_before_dismiss() -> None:
 
     def handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
+        if (pr := _pr_author_response(req)) is not None:
+            return pr
         if req.method == "GET" and url.endswith("/reviews/41"):
             return httpx.Response(200, json={"id": 41, "state": state.state(41)})
         if req.method == "GET" and "/reviews" in url:
@@ -1554,6 +1590,8 @@ def test_approve_race_guard_state_fetch_failure_fails_closed() -> None:
 
     def handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
+        if (pr := _pr_author_response(req)) is not None:
+            return pr
         if req.method == "GET" and url.endswith("/reviews/41"):
             return httpx.Response(500, text="internal error")
         if req.method == "GET" and "/reviews" in url:

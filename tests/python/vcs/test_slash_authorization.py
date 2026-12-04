@@ -1,0 +1,333 @@
+"""GHSA-w78g-2cr2-mhpm and #1119: who may approve, resume a fork cap, or count as a trusted fork author.
+
+The rule is one permission check (write or higher, read from the collaborator permission API).
+The approve step also refuses the pull request author and pins the review to the reviewed commit.
+"""
+
+from __future__ import annotations
+
+import json as _json
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+import pytest
+
+from ai_pr_review.review.fork_budget import Caps, ForkBudget, render_entry
+from ai_pr_review.review.fork_gate import APPROVAL_CONTEXT, ForkGateFacts, decide
+from ai_pr_review.slash.github_ops import dismiss_by_finding_id, dismiss_inline_reply
+from ai_pr_review.vcs._permission import fetch_permission, grants_write, has_write_permission
+from ai_pr_review.vcs.github import GitHubConfig, GitHubProvider
+from ai_pr_review.vcs.http import RecordingClient, RetryPolicy, TapeRecorder
+from ai_pr_review.vcs.marker import INLINE_MARKER, build_id_map_marker
+
+SHA_REVIEWED = "a" * 40
+SHA_OTHER = "b" * 40
+BOT = {"login": "github-actions[bot]"}
+
+
+def _provider(handler: Callable[[httpx.Request], httpx.Response], pr_number: int = 1) -> GitHubProvider:
+    http = httpx.Client(transport=httpx.MockTransport(handler), base_url="https://api.github.com")
+    client = RecordingClient(
+        http=http, recorder=TapeRecorder(record_dir=None),
+        retry_policy=RetryPolicy(attempts=1, base_backoff=0, jitter=False, sleep=lambda _s: None))
+    return GitHubProvider(config=GitHubConfig(owner="o", repo="r", pr_number=pr_number, token="t"), client=client)
+
+
+def _perm_handler(response: httpx.Response | Exception) -> Callable[[httpx.Request], httpx.Response]:
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.url.path == "/repos/o/r/collaborators/alice/permission"
+        if isinstance(response, Exception):
+            raise response
+        return response
+    return handler
+
+
+# --- the permission helper ----------------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["admin", "maintain", "write", "WRITE"])
+def test_write_or_higher_is_allowed(value: str) -> None:
+    prov = _provider(_perm_handler(httpx.Response(200, json={"permission": value, "role_name": value})))
+    assert has_write_permission(prov.client, "o", "r", "alice") is True
+
+
+@pytest.mark.parametrize("value", ["read", "triage", "none", ""])
+def test_read_triage_and_none_are_denied(value: str) -> None:
+    prov = _provider(_perm_handler(httpx.Response(200, json={"permission": value})))
+    assert has_write_permission(prov.client, "o", "r", "alice") is False
+
+
+@pytest.mark.parametrize("response", [
+    httpx.Response(404, json={"message": "Not Found"}),
+    httpx.Response(403, json={"message": "Resource not accessible by integration"}),
+    httpx.Response(500, text="boom"),
+    httpx.Response(200, content=b"not json"),
+    httpx.Response(200, json=["write"]),
+    httpx.Response(200, json={"role_name": "write"}),
+    httpx.ConnectError("down"),
+])
+def test_api_errors_deny(response: httpx.Response | Exception) -> None:
+    prov = _provider(_perm_handler(response))
+    assert has_write_permission(prov.client, "o", "r", "alice") is False
+
+
+@pytest.mark.parametrize("login", ["", "../admin", "a/b", "alice?x=1", "-alice", "a" * 40])
+def test_an_invalid_login_is_denied_without_a_request(login: str) -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request for an invalid login")
+
+    assert fetch_permission(_provider(handler).client, "o", "r", login) == ""
+
+
+def test_grants_write() -> None:
+    assert grants_write("write") and grants_write("admin") and grants_write("maintain")
+    assert not grants_write("read") and not grants_write("") and not grants_write("triage")
+
+
+# --- the approve step ---------------------------------------------------------
+
+
+def _inline_thread(tid: str, *, body: str, comment_db_id: int, review_db_id: int) -> dict[str, Any]:
+    inner = {"body": body, "author": {"login": "github-actions[bot]"}, "databaseId": comment_db_id,
+             "pullRequestReview": {"databaseId": review_db_id}}
+    return {"id": tid, "isResolved": False, "comments": {"nodes": [inner]}}
+
+
+def _threads(nodes: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"data": {"repository": {"pullRequest": {"reviewThreads": {
+        "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}}}}}
+
+
+class _World:
+    """One open CHANGES_REQUESTED bot review (41) on SHA_REVIEWED with one unresolved thread."""
+
+    def __init__(self, *, pr_author: str = "bob", pr_status: int = 200, review_commit: Any = SHA_REVIEWED,
+                 body: str = f"x\n{INLINE_MARKER}") -> None:
+        self.state = "CHANGES_REQUESTED"
+        self.pr_author = pr_author
+        self.pr_status = pr_status
+        self.review_commit = review_commit
+        self.body = body
+        self.approvals: list[dict[str, Any]] = []
+        self.dismissals = 0
+        self.nodes = [_inline_thread("T1", body=body, comment_db_id=77, review_db_id=41)]
+
+    def handler(self, req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if req.method == "GET" and req.url.path == "/repos/o/r/pulls/1":
+            if self.pr_status >= 400:
+                return httpx.Response(self.pr_status, text="nope")
+            return httpx.Response(200, json={"user": {"login": self.pr_author}, "head": {"sha": SHA_OTHER}})
+        if req.method == "GET" and url.endswith("/reviews/41"):
+            return httpx.Response(200, json={"id": 41, "state": self.state})
+        if req.method == "GET" and "/reviews" in url:
+            return httpx.Response(200, json=[{
+                "id": 41, "state": self.state, "user": BOT, "body": self.body, "commit_id": self.review_commit}])
+        if req.method == "POST" and url.endswith("/graphql"):
+            query = _json.loads(req.content).get("query", "")
+            if "resolveReviewThread" in query:
+                return httpx.Response(200, json={"data": {"resolveReviewThread": {"thread": {"id": "T1", "isResolved": True}}}})
+            return httpx.Response(200, json=_threads(self.nodes))
+        if req.method == "PUT" and "/dismissals" in url:
+            self.dismissals += 1
+            self.state = "DISMISSED"
+            return httpx.Response(200, json={})
+        if req.method == "PUT" and url.endswith("/reviews/41"):
+            return httpx.Response(200, json={})
+        if req.method == "POST" and url.endswith("/pulls/1/reviews"):
+            self.approvals.append(_json.loads(req.content))
+            return httpx.Response(200, json={"id": 999, "state": "APPROVED"})
+        return httpx.Response(404)
+
+
+@pytest.mark.parametrize("actor", ["bob", "BOB"])
+def test_the_pr_author_cannot_approve_their_own_pr_through_an_inline_dismiss(actor: str) -> None:
+    world = _World(pr_author="bob")
+    result = dismiss_inline_reply(_provider(world.handler), 77, None, actor=actor, command="dismiss",
+                                  approve_allowed=True)
+    assert world.approvals == []
+    assert result.pr_approved is False
+    # The dismiss itself still runs: the thread is resolved and the cleared review is dismissed.
+    assert result.thread_resolved is True and result.review_dismissed is True
+    assert "author" in result.reply and "approved" not in result.reply.replace("not approved", "")
+
+
+def test_the_pr_author_cannot_approve_their_own_pr_through_a_finding_id() -> None:
+    body = f"[High] leak\n**[F4]**\n{INLINE_MARKER}\n" + build_id_map_marker({"security-reviewer|api.py|10|abc123456789": 4})
+    world = _World(pr_author="bob", body=body)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="dismiss", approve_allowed=True)
+    assert world.approvals == []
+    assert result.pr_approved is False and result.thread_resolved is True
+
+
+def test_another_member_approves_and_the_approval_is_pinned_to_the_reviewed_commit() -> None:
+    world = _World(pr_author="bob")
+    result = dismiss_inline_reply(_provider(world.handler), 77, None, actor="alice", command="dismiss",
+                                  approve_allowed=True)
+    assert result.pr_approved is True
+    assert len(world.approvals) == 1
+    assert world.approvals[0]["event"] == "APPROVE"
+    # The reviewed commit, not the current head of the pull request.
+    assert world.approvals[0]["commit_id"] == SHA_REVIEWED
+
+
+def test_an_unreadable_pr_author_refuses_the_approve_before_any_dismissal() -> None:
+    world = _World(pr_status=500)
+    result = dismiss_inline_reply(_provider(world.handler), 77, None, actor="alice", command="dismiss",
+                                  approve_allowed=True)
+    assert world.approvals == []
+    assert result.pr_approved is False
+    assert sum("get_pr_author" in e for e in result.errors) == 1
+
+
+@pytest.mark.parametrize("commit", [None, "", "abc", 5])
+def test_a_review_without_a_usable_commit_refuses_the_approve(commit: Any) -> None:
+    world = _World(review_commit=commit)
+    result = dismiss_inline_reply(_provider(world.handler), 77, None, actor="alice", command="dismiss",
+                                  approve_allowed=True)
+    assert world.approvals == []
+    assert result.pr_approved is False
+
+
+def test_submit_approval_sends_commit_id() -> None:
+    sent: list[dict[str, Any]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append(_json.loads(req.content))
+        return httpx.Response(200, json={"id": 1})
+
+    ok, _status, _ = _provider(handler).submit_approval("all clear", commit_id=SHA_REVIEWED)
+    assert ok and sent == [{"body": "all clear", "event": "APPROVE", "commit_id": SHA_REVIEWED}]
+
+
+# --- the fork cap resume (rescan credit) --------------------------------------
+
+RESCAN = "/ai-pr-review rescan"
+
+
+def _budget_provider(permissions: dict[str, httpx.Response], comments: list[dict[str, Any]]) -> GitHubProvider:
+    def handler(req: httpx.Request) -> httpx.Response:
+        path = req.url.path
+        if path.endswith("/permission"):
+            login = path.split("/")[-2]
+            return permissions.get(login, httpx.Response(404, json={"message": "Not Found"}))
+        if req.method == "POST":
+            return httpx.Response(201, json={"id": 500})
+        return httpx.Response(200, json=comments)
+
+    prov = _provider(handler, pr_number=7)
+    prov._pr_author_login = "the-fork-author"
+    return prov
+
+
+@pytest.mark.parametrize("association", ["OWNER", "MEMBER", "COLLABORATOR"])
+def test_a_rescan_resumes_the_fork_cap_only_with_write_permission(association: str) -> None:
+    comments = [
+        {"id": 2, "user": {"login": "reader"}, "author_association": association, "body": RESCAN},
+        {"id": 3, "user": {"login": "writer"}, "author_association": association, "body": RESCAN},
+        {"id": 4, "user": {"login": "broken"}, "author_association": association, "body": RESCAN},
+    ]
+    prov = _budget_provider({
+        "reader": httpx.Response(200, json={"permission": "read"}),
+        "writer": httpx.Response(200, json={"permission": "write"}),
+        "broken": httpx.Response(500, text="boom"),
+    }, comments)
+    _ledger, maintainer = prov.list_budget_comments()
+    assert [cid for cid, _ in maintainer] == [3]
+
+
+def test_an_org_member_without_write_earns_no_credit_end_to_end() -> None:
+    created: list[str] = []
+    comments = [
+        {"id": 1, "user": BOT, "body": render_entry(1, 600, 0)},  # the pull request is at the cost cap
+        {"id": 2, "user": {"login": "member"}, "author_association": "MEMBER", "body": RESCAN},
+    ]
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/permission"):
+            return httpx.Response(200, json={"permission": "read"})
+        if req.method == "POST":
+            created.append(req.content.decode())
+            return httpx.Response(201, json={"id": 500})
+        return httpx.Response(200, json=comments)
+
+    prov = _provider(handler, pr_number=7)
+    prov._pr_author_login = "the-fork-author"
+    with pytest.raises(Exception, match="paused"):
+        ForkBudget(prov, Caps()).precheck()
+    assert created == []
+
+
+def test_a_comment_that_is_not_a_rescan_makes_no_permission_request() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert not req.url.path.endswith("/permission")
+        return httpx.Response(200, json=[
+            {"id": 2, "user": {"login": "member"}, "author_association": "MEMBER", "body": "looks good"}])
+
+    prov = _provider(handler, pr_number=7)
+    prov._pr_author_login = "the-fork-author"
+    assert prov.list_budget_comments() == ([], [])
+
+
+# --- the fork gate (#1119) ----------------------------------------------------
+
+SHA_A = "c" * 40
+
+
+def _facts(association: str, permission: str = "") -> ForkGateFacts:
+    return ForkGateFacts(head_repo="mallory/r", base_repo="o/r", approval_state="", author_login="mallory",
+                         author_association=association, author_permission=permission)
+
+
+@pytest.mark.parametrize("permission", ["read", "triage", "none", ""])
+def test_a_collaborator_without_write_is_not_trusted(permission: str) -> None:
+    decision = decide("pull_request_target", SHA_A, _facts("COLLABORATOR", permission), key_present=True, policy="auto")
+    assert decision.allowed and decision.mode == "fork" and decision.profile is not None
+
+
+@pytest.mark.parametrize("permission", ["write", "maintain", "admin"])
+def test_a_collaborator_with_write_is_trusted(permission: str) -> None:
+    decision = decide("pull_request_target", SHA_A, _facts("COLLABORATOR", permission), key_present=True, policy="auto")
+    assert decision.mode == "trusted"
+
+
+def test_owner_and_member_keep_the_association_rule() -> None:
+    kw: dict[str, Any] = {"key_present": True, "policy": "auto"}
+    assert decide("pull_request_target", SHA_A, _facts("OWNER"), **kw).mode == "trusted"
+    assert decide("pull_request_target", SHA_A, _facts("MEMBER"), trusted=("MEMBER",), **kw).mode == "trusted"
+    # Write access does not add an association that the list does not name.
+    assert decide("pull_request_target", SHA_A, _facts("COLLABORATOR", "write"), trusted=("OWNER",), **kw).mode == "fork"
+    assert decide("pull_request_target", SHA_A, _facts("COLLABORATOR", "write"), trusted=(), **kw).mode == "fork"
+
+
+def _pr_json(association: str) -> dict[str, Any]:
+    return {"base": {"repo": {"full_name": "o/r"}}, "head": {"repo": {"full_name": "mallory/r"}},
+            "user": {"login": "mallory"}, "author_association": association}
+
+
+@pytest.mark.parametrize(("perm_response", "expected"), [
+    (httpx.Response(200, json={"permission": "read"}), "read"),
+    (httpx.Response(200, json={"permission": "write"}), "write"),
+    (httpx.Response(404, json={"message": "Not Found"}), ""),
+])
+def test_the_facts_carry_the_permission_of_a_collaborator(perm_response: httpx.Response, expected: str) -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/repos/o/r/collaborators/mallory/permission":
+            return perm_response
+        return httpx.Response(200, json=_pr_json("COLLABORATOR"))
+
+    facts = _provider(handler, pr_number=7).get_fork_gate_facts(SHA_A, APPROVAL_CONTEXT, read_approval=False)
+    assert facts is not None and facts.author_permission == expected
+
+
+@pytest.mark.parametrize("association", ["OWNER", "MEMBER"])
+def test_the_facts_make_no_permission_request_for_owner_or_member(association: str) -> None:
+    paths: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        paths.append(req.url.path)
+        return httpx.Response(200, json=_pr_json(association))
+
+    facts = _provider(handler, pr_number=7).get_fork_gate_facts(SHA_A, APPROVAL_CONTEXT, read_approval=False)
+    assert facts is not None and paths == ["/repos/o/r/pulls/7"]

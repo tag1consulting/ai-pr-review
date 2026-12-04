@@ -64,7 +64,7 @@ The controls for a non-trusted author are these:
 - **Bot-authored state only.** The engine reads the watermark, skip comments, ledgers and spend entries only from comments that the bot wrote.
 - **Caps that fail closed.** There is a cap per run, per pull request, per author and per day. An unreadable fact, ledger or cost estimate pauses the run.
 
-Under `auto`, a fork pull request by a trusted author (`OWNER` and `COLLABORATOR` by default) gets the normal pipeline and the per-run cap. The `label` policy is the stricter option: the engine pauses a fork pull request until a maintainer approves one exact head commit. Use `block` to switch fork review off.
+Under `auto`, a fork pull request by a trusted author (`OWNER` and `COLLABORATOR` by default) gets the normal pipeline and the per-run cap. A `COLLABORATOR` counts as trusted only with write access, read from the collaborator permission API (#1119). A failed lookup counts as not trusted. A `rescan` comment resumes a paused fork pull request only when its author has write access and is not the pull request author. The `label` policy is the stricter option: the engine pauses a fork pull request until a maintainer approves one exact head commit. Use `block` to switch fork review off.
 
 These limits remain:
 
@@ -74,7 +74,6 @@ These limits remain:
 - **Many accounts can use up the daily pool.** Fork reviews then pause until the window moves on. Trusted pull requests are not affected.
 - **A trusted author can carry untrusted commits.** The engine trusts the author of the pull request and not each commit.
 - **Analyzer configuration comes from the base ref only.** Since v2.26.0 no analyzer reads its configuration from the pull request tree, on any run. The environment scrub does not stop code that runs as a child process of the engine. On Linux, a child process with the same user can read the engine's original environment through `/proc/<pid>/environ`, and that holds the job secrets. Trust an author only with write access, and read the full diff before you add the approval label.
-- **`COLLABORATOR` can include low-privilege accounts.** Check who has that association, or remove it from `AI_FORK_TRUSTED_ASSOCIATIONS`.
 - **A persisted checkout credential pauses a fork run.** The `actions/checkout` step must set `persist-credentials: false`. The credential check does not cover `core.sshCommand`, `core.askPass`, `http.cookieFile`, `http.proxy` with a user name or `config.worktree`.
 - **Forks get fewer analyzers.** eslint, golangci-lint, semgrep, shellcheck, hadolint and kube-linter do not run on a fork run. They now take their configuration from the base ref, and the skip stays as defense in depth.
 - **dep-exists and docs-drift-check read files from the fork tree.** A fork can silence findings about unknown packages for its own pull request and can hide references to a deleted file. ruff and trufflehog still honor inline suppressions.
