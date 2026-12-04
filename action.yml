@@ -110,7 +110,7 @@ inputs:
 
   policy-source:
     description: >
-      Where .github/ai-pr-review/policy.yml is read from: 'base-ref'
+      Where policy.yml and the local suppressions.json are read from: 'base-ref'
       (default) reads via `git show origin/<base-ref>:...`, never the PR
       head's working tree -- the only choice that adds real protection
       under a base-controlled workflow trigger (pull_request_target). Under

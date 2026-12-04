@@ -321,6 +321,11 @@ def _apply_fork_gate(
                 reason=credential, provider=provider, is_fork_gate_skip=True, fork_output_clamp=True), None
     if decision.gated:
         logger.info("fork gate: fork pull request allowed (policy %s, mode %s)", config.fork_policy, decision.mode)
+        # #1120: a gated fork run reads policy.yml and local suppressions from the base ref.
+        from ai_pr_review.policy import trusted_config_source
+        source = trusted_config_source(config.policy_source, gated=True)
+        if source != config.policy_source:
+            config = config.model_copy(update={"policy_source": source})
     ceiling = _fork_ceiling(config)
     if decision.profile is not None:
         # A stranger's run never gets more than the fork ceiling, even when AI_MAX_COST_USD is larger.
@@ -819,9 +824,10 @@ async def build_review_runtime(
         suppression_rules = tuple(
             _load_suppression_rules(
                 str(script_dir), workspace=".",
-                # A fork tree is attacker content. A fork run reads local rules from the base ref.
+                # Same source as policy.yml (GHSA-2p82-w46c-x48v): the base ref unless the
+                # operator set AI_POLICY_SOURCE=workspace. The fork gate pins a fork run to it.
                 base_ref=base_ref,
-                local_source="base-ref" if fork_profile is not None else "workspace",
+                local_source=config.policy_source,
             )
         )
     except Exception as exc:

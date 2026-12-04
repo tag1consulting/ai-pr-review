@@ -183,6 +183,16 @@ def _log_agent_yield(agent_yield: dict[str, dict[str, object]], confidence_thres
         )
 
 
+def _with_suppression_notice(usage_warning: str, count: int, rule_ids: Sequence[str]) -> str:
+    """Append the "N findings hidden by suppression rules" line to the warnings segment."""
+    from ai_pr_review.vcs._body import suppression_notice
+
+    notice = suppression_notice(count, rule_ids)
+    if not notice:
+        return usage_warning
+    return f"{usage_warning}\n\n{notice}" if usage_warning else notice
+
+
 def _failed_agent_label(failure: FailedAgent) -> str:
     """Name for the failed-agent note in the review body.
 
@@ -411,7 +421,10 @@ async def run_review(
         raw_findings.extend(extraction.findings)
     _log_agent_yield(agent_yield, cfg.confidence_threshold)
     merged = merge_findings(raw_findings, confidence_threshold=cfg.confidence_threshold)
-    kept, _suppressed_count = apply_suppressions(merged, list(cfg.suppression_rules))
+    suppressed_ids: list[str] = []
+    kept, suppressed_count = apply_suppressions(
+        merged, list(cfg.suppression_rules), matched_rule_ids=suppressed_ids
+    )
 
     # Phase 2.5: diff-scope and rollup for native-analyzer findings.
     # Out-of-diff analyzer findings are capped to Low (or dropped) so that
@@ -513,6 +526,10 @@ async def run_review(
                 "usage warning renderer raised (head_sha=%s): %s",
                 diff.head_sha, exc, exc_info=True,
             )
+
+    # GHSA-2p82-w46c-x48v: say in the review body how many findings suppression
+    # rules hid, and which rules. It joins the warnings segment, so no provider changes.
+    usage_warning = _with_suppression_notice(usage_warning, suppressed_count, suppressed_ids)
 
     # Phase 4: post summary then findings (AC5 ordering).
     #

@@ -29,6 +29,7 @@ Match fields (all optional, combined with AND logic):
 - `line_end`: Upper bound of the line window (inclusive).
 - `code`: The finding text starts with this prefix.
 - `pattern`: A case-insensitive regex that the engine matches against the finding text and its remediation text.
+- `line_text`: A case-insensitive regex that the engine matches against the text of the flagged line. The engine reads line `line` of the finding's file from the checkout. A finding with no line number, or a file outside the checkout, does not match.
 
 `line_start` and `line_end` are both optional. If you use them together, they target a specific line window in a file. A finding matches when its line span (from `start_line` to `line`) overlaps the window `[line_start, line_end]`. You can omit either bound to leave that end open. For example, `line_end` alone means "up to line N from the start of the file". A range rule never matches a finding that has no line number.
 
@@ -64,7 +65,13 @@ Consuming repositories can add their own suppression rules without a change to t
 
 The engine merges local rules with the global suppression rules at runtime. You need no action input or other configuration.
 
-The engine rejects a local rule that has an empty or missing `match` object and logs a warning. The local file is PR-controlled, and a rule without a constraint would match every finding. Only the global configuration that ships with the action can contain such catch-all rules.
+The engine reads the local file from the pull request's base branch (`origin/<base>`), the same way as `policy.yml`. A pull request cannot add rules that apply to its own review. A rule change applies after it merges. To read the file from the checkout instead, set `AI_POLICY_SOURCE=workspace` (the `policy-source` input). That setting applies to both files. A GitHub fork pull request always uses the base branch. See [Policies](policy) for when `workspace` is safe.
+
+The engine rejects a local rule that does not narrow what it matches and logs a warning that names the rule id. A rule needs at least one of these: a `file` or `pattern` regex that matches only some findings, a `code` prefix, a `line`, or a `line_end`. A regex such as `.`, `.*`, `^` or `\S` matches almost every finding, so it does not count. An open range such as `line_start: 1` alone does not count. Only the global configuration that ships with the action can contain catch-all rules.
+
+## Hidden findings in the review
+
+When suppression rules hide findings, the review body says so in one line: the number of hidden findings and the ids of the rules that hid them. For example: "3 findings hidden by suppression rules: `my-repo-specific-rule`".
 
 ## Suppressing CVE findings
 

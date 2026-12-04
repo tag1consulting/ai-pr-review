@@ -80,7 +80,7 @@ class TestLoadRules:
             (local_dir / "suppressions.json").write_text(
                 json.dumps([{"id": "local", "reason": "l", "match": {"file": "vendor/.*"}}])
             )
-            rules = load_rules(tmpdir, workspace=str(ws))
+            rules = load_rules(tmpdir, workspace=str(ws), local_source="workspace")
         ids = [r.id for r in rules]
         assert "global" in ids
         assert "local" in ids
@@ -93,7 +93,7 @@ class TestLoadRules:
             (local_dir / "suppressions.json").write_text(
                 json.dumps([{"id": "neutral", "reason": "n", "match": {"file": "vendor/.*"}}])
             )
-            rules = load_rules(tmpdir, workspace=str(ws))
+            rules = load_rules(tmpdir, workspace=str(ws), local_source="workspace")
         assert [r.id for r in rules] == ["neutral"]
 
     def test_neutral_path_wins_over_legacy_never_merged(
@@ -111,7 +111,7 @@ class TestLoadRules:
             (legacy_dir / "suppressions.json").write_text(
                 json.dumps([{"id": "legacy", "reason": "l", "match": {"file": "b"}}])
             )
-            rules = load_rules(tmpdir, workspace=str(ws))
+            rules = load_rules(tmpdir, workspace=str(ws), local_source="workspace")
         assert [r.id for r in rules] == ["neutral"]
         # No migration nudge when the preferred path is the one used.
         assert "INFO" not in capsys.readouterr().err
@@ -124,7 +124,7 @@ class TestLoadRules:
             (legacy_dir / "suppressions.json").write_text(
                 json.dumps([{"id": "legacy", "reason": "l", "match": {"file": "b"}}])
             )
-            rules = load_rules(tmpdir, workspace=str(ws))
+            rules = load_rules(tmpdir, workspace=str(ws), local_source="workspace")
         assert [r.id for r in rules] == ["legacy"]
         err = capsys.readouterr().err
         assert "INFO" in err
@@ -148,7 +148,7 @@ class TestLoadRules:
                     ]
                 )
             )
-            rules = load_rules(tmpdir, workspace=str(ws))
+            rules = load_rules(tmpdir, workspace=str(ws), local_source="workspace")
         ids = [r.id for r in rules]
         assert "evil" not in ids
         assert "nomatch" not in ids
@@ -426,15 +426,23 @@ class TestGlobalConfigRegressions:
         assert len(kept) == 1
         assert count == 0
 
-    def test_self_action_mutable_tag_semgrep_finding_suppressed(self) -> None:
+    def test_self_action_mutable_tag_semgrep_finding_suppressed(self, tmp_path: Path) -> None:
         # Matches the exact finding shape produced by
         # ai_pr_review/analyzers/native/semgrep.py's f"{check_id}: {message}"
         # construction, which discards the source line — the action name
         # itself is never present in the finding text for this source.
-        rules = load_rules(str(_REPO_ROOT))
+        # GHSA-2p82-w46c-x48v: the rule reads the flagged line from the
+        # checkout, so the workflow file must exist with the self-action line.
+        wf = tmp_path / ".github" / "workflows"
+        wf.mkdir(parents=True)
+        (wf / "ai-pr-review.yml").write_text(
+            "jobs:\n  review:\n    steps:\n      - uses: tag1consulting/ai-pr-review@main\n"
+        )
+        rules = load_rules(str(_REPO_ROOT), workspace=str(tmp_path), local_source="workspace")
         f = _finding(
             source="semgrep",
             file=".github/workflows/ai-pr-review.yml",
+            line=4,
             finding=(
                 "yaml.github-actions.security.github-actions-mutable-action-tag."
                 "github-actions-mutable-action-tag: GitHub Actions step uses a "

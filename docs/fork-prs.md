@@ -55,7 +55,7 @@ A fork pull request by a non-trusted author runs under the fork profile. The pro
 
 **Only analyzers with a trusted or isolated configuration.** These analyzers run: phpcs, phpstan, checkov, tflint, ruff (with `--isolated`), trufflehog (without the repository config), docs-api-check, docs-ref-check, docs-drift-check, dep-exists, cve-check and suppression-check. These analyzers are skipped: eslint, golangci-lint, semgrep, shellcheck, hadolint and kube-linter. A fork review therefore has fewer static findings than a normal review. The review comment names the skipped analyzers that had files to check.
 
-**Suppression rules from the base branch.** Under the fork profile, the engine reads `.ai-pr-review/suppressions.json` and its legacy path from the base branch, never from the fork tree. On every run, a rule with an invalid regular expression is dropped alone and the other rules stay.
+**Repo config from the base branch.** On every gated fork run, the engine reads `.ai-pr-review/suppressions.json`, `policy.yml` and their legacy paths from the base branch, never from the fork tree. `AI_POLICY_SOURCE=workspace` does not apply to a fork run. On every run, a rule with an invalid regular expression is dropped alone and the other rules stay.
 
 **No low-value text in the prompts.** A fork run sends no PR body, no commit message, no open-issue title and no branch name to a model. It does not run the pr-summarizer or the issue-linker. The PR title stays, and the engine escapes it. A fork review has no PR summary. The comment holds one fixed line in its place, so that the watermark still advances.
 
