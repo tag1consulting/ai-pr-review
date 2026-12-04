@@ -133,8 +133,10 @@ def _ruff_command(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     return list(seen["command"])
 
 
-def test_ruff_runs_isolated_on_a_fork_run_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    assert "--isolated" not in _ruff_command(monkeypatch, tmp_path)
+def test_ruff_never_reads_the_tree_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # GHSA-8f3w-g3p7-w3vj: with no base-ref config, ruff runs isolated on every run.
+    (tmp_path / "ruff.toml").write_text("lint.ignore = ['F']\n")
+    assert "--isolated" in _ruff_command(monkeypatch, tmp_path)
     _env.configure_fork_isolation(True)
     assert "--isolated" in _ruff_command(monkeypatch, tmp_path)
 
