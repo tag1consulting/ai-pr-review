@@ -29,7 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Behavior change: `AI_FORK_POLICY` defaults to `block`.** A fork pull request is not reviewed and gets one pause comment. v2.24.1 had no fork gate, so a fork pull request on `pull_request_target` ran with the repository secrets. Under `auto` and `label`, a trusted author or an approved fork pull request has a ceiling of `AI_FORK_MAX_COST_USD` (default 2 USD) when `AI_MAX_COST_USD` is 0, where v2.24.1 had no ceiling. Under `auto`, the engine creates a bot-managed issue titled "ai-pr-review fork spend (do not close)", so the workflow needs `issues: write` and the repository must have Issues enabled.
 - **The container action passes the fork settings, `AI_ANALYZER_ENV_PASSTHROUGH` and `GITHUB_EVENT_NAME` to the container.**
 - **The example workflows explain the fork settings, and `examples/workflows/fork-approval.yml` is new.** The `statuses: read` permission is needed only under `AI_FORK_POLICY=label`.
-- **Dependency updates (Renovate):** the image now has ruff 0.17.2, tflint 0.65.0 and trufflehog 3.99.4. The CI workflows have newer pins of two GitHub Actions and Ruby.
+- **A public repository that runs a workflow on `pull_request_target` needs an Actions policy that allows the event.** GitHub restricts `pull_request_target` on public repositories by default, and a blocked run ends in `startup_failure` with no jobs. Create an Actions policy for the workflow file in the repository settings, and list every event that the workflow uses, because a policy allows only the events it lists. A `pull_request_target` workflow has the repository secrets and checks out the pull request head, so read `docs/fork-prs.md` before you allow it. The workflows in this repository are not affected unless they use that event.
+- **Dependency updates (Renovate):** the image now has ruff 0.17.6, tflint 0.66.0, trufflehog 3.100.1, shellcheck 0.12.0 and Docker syntax 1.29, and a newer Ubuntu 26.04 base image digest. The CI workflows have newer pins of `docker/login-action` (v4.8.0), `sigstore/cosign-installer` (v4.1.4) and `ruby/setup-ruby` (v1.347.0), and Ruby is 4.0.10.
 
 ### Security
 
@@ -44,7 +45,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Internal
 
 - **A bounded, read-only tool loop and sandbox for review agents exist in the code but nothing calls them (#1088).** They change no review behavior and have no setting. Do not rely on them.
-
 
 ## [2.24.1] - 2026-10-21
 

@@ -8,6 +8,10 @@ nav_order: 9
 
 A workflow that runs on `pull_request_target` has the repository secrets and a write token. It also checks out the head of the pull request. For a fork, that head is code that anyone can write. The engine therefore does not trust a fork pull request. By default (`AI_FORK_POLICY=block`), the engine does not review a fork pull request. It posts one pause comment instead. If you opt in with `AI_FORK_POLICY=auto`, the engine reviews a fork pull request at once, with no maintainer step, and it limits what that run can do, read, post and spend. Under `auto`, a maintainer acts only to resume a pull request that reached a cap.
 
+## An Actions policy for `pull_request_target`
+
+GitHub restricts `pull_request_target` on public repositories by default. A blocked run ends in `startup_failure` with no jobs, and the settings page for Actions says to configure an Actions policy to allow the event. In a public repository, create an Actions policy that allows `pull_request_target` for the review workflow file only. List every event that the workflow uses, because a policy allows only the events it lists. A repository-wide policy can block other workflows. This does not apply to a private repository. The `AI_FORK_POLICY` settings below are a second line of defense and do not replace this policy.
+
 ## Fork policy
 
 `AI_FORK_POLICY` sets what the engine does with a fork pull request. The default is `block`.
