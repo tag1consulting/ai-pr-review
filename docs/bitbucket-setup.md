@@ -44,6 +44,8 @@ Each run deletes the Code Insights report and rebuilds it from scratch (delete, 
 
 Enable this feature with `AI_BITBUCKET_VERDICTS=true` (default `false`). You can also set `AI_BITBUCKET_VERDICT_MIN_ROLE` (`read`, `write`, or `admin`, default `write`).
 
+**Earlier High and Critical findings when verdict commands are off.** A High or Critical finding from an earlier run blocks `APPROVE` until it is cleared. With `AI_BITBUCKET_VERDICTS=true`, a verdict command clears it. With the default `false`, a finding clears when a later run reviews its file and line (the diff includes that line, or the run is a full review) and does not report it again within 3 lines. A finding on a line that run did not review stays open and is named in the review. The model can miss a real finding on a re-review, and that finding then stops blocking. If you cannot accept this, set `AI_BITBUCKET_VERDICTS=true` so that only a maintainer clears a finding.
+
 **Bitbucket Pipelines has no `issue_comment`-equivalent trigger** (see "What does not work" below). GitHub responds at once through a webhook. Bitbucket does not. A verdict command takes effect only on **the next review run**, because the review run polls the PR comments for pending commands. To apply a command at once, re-run the pipeline manually from **Pipelines → \[run\] → Rerun** in the Bitbucket UI. Do not wait for the next push.
 
 **Syntax:** Always use a **top-level PR comment** that refers to the `F<n>` token of a finding in the summary comment. Bitbucket has no inline-comment-reply form like GitHub. Bitbucket findings anchor to the diff through Code Insights annotations, and annotations cannot receive replies:

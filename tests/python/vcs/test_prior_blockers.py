@@ -312,3 +312,27 @@ def test_bitbucket_no_summary_yet_is_known_and_empty() -> None:
 def test_bitbucket_hint_says_when_verdicts_are_off() -> None:
     pb = _bitbucket([_bb_summary(_BB_BULLET)], verdicts=False).prior_blocking_findings()
     assert "AI_BITBUCKET_VERDICTS" in render_notice(pb)
+
+
+def test_bitbucket_without_verdicts_clears_on_rereview_and_carries_path_and_line() -> None:
+    body = _BB_BULLET + "\n" + build_id_map_marker({fingerprint(_CRIT): 1}, hidden=True)
+    off = _bitbucket([_bb_summary(body)], verdicts=False).prior_blocking_findings()
+    assert off.clears_on_rereview is True
+    assert [(b.path, b.line) for b in off.blockers] == [("app/db.py", 10)]
+    assert "does not report it again" in off.hint
+    on = _bitbucket([_bb_summary(body)], verdicts=True).prior_blocking_findings()
+    assert on.clears_on_rereview is False
+
+
+def test_drop_rereviewed_keeps_unknown_state_and_other_providers() -> None:
+    from ai_pr_review.vcs._blockers import drop_rereviewed
+
+    scope = StaleScope.from_diff(_DIFF_DB, full=False)
+    blocker = PriorBlocker(severity="High", finding_id=1, path="app/db.py", line=10)
+    assert drop_rereviewed(PriorBlockers.unknown(), scope, []).known is False
+    keep = PriorBlockers(blockers=(blocker,), clears_on_rereview=False)
+    assert drop_rereviewed(keep, scope, []).blockers == (blocker,)
+    clear = PriorBlockers(blockers=(blocker,), clears_on_rereview=True)
+    assert drop_rereviewed(clear, scope, []).blockers == ()
+    assert drop_rereviewed(clear, scope, [("app/db.py", 13)]).blockers == (blocker,)
+    assert drop_rereviewed(clear, scope, [("app/db.py", 14)]).blockers == ()

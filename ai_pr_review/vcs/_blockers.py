@@ -53,6 +53,10 @@ class PriorBlocker:
     finding_id: int | None = None
     fingerprint: str | None = None
     location: str = ""
+    # Parsed from the fingerprint when it names one. A blocker with no path
+    # and line can only be cleared by a verdict.
+    path: str = ""
+    line: int | None = None
 
     @property
     def label(self) -> str:
@@ -78,6 +82,10 @@ class PriorBlockers:
     blockers: tuple[PriorBlocker, ...] = ()
     known: bool = True
     hint: str = ""
+    # True when no verdict command exists (Bitbucket with `AI_BITBUCKET_VERDICTS`
+    # off): a blocker clears when the current run re-reviewed its file and
+    # line and did not report it again. See `drop_rereviewed`.
+    clears_on_rereview: bool = False
 
     @classmethod
     def unknown(cls) -> PriorBlockers:
@@ -239,12 +247,12 @@ def collect_prior_blockers(
             continue
         first_fp = sorted(cand.fingerprints)[0] if cand.fingerprints else None
         location = cand.location
+        path, line = fingerprint_location(first_fp) if first_fp else ("", None)
         if not location and first_fp:
-            path, line = fingerprint_location(first_fp)
             location = f"{path}:{line}" if path and line is not None else path
         result.append(PriorBlocker(
             severity=cand.severity, finding_id=cand.finding_id,
-            fingerprint=first_fp, location=location,
+            fingerprint=first_fp, location=location, path=path, line=line,
         ))
     result.sort(key=lambda b: (
         _RANK.get(b.severity, 9),
@@ -252,6 +260,44 @@ def collect_prior_blockers(
         b.location,
     ))
     return tuple(result)
+
+
+# A finding keeps its identity across small edits: the same match window
+# that `_canonical.classify` uses for a thread.
+_REREPORT_WINDOW = 3
+
+
+def drop_rereviewed(
+    prior: PriorBlockers,
+    scope: StaleScope,
+    current: Iterable[tuple[str, int]],
+) -> PriorBlockers:
+    """Drop each blocker that this run re-reviewed and did not report again.
+
+    Only for a provider with `clears_on_rereview`. A blocker clears when its
+    file and line are in `scope` and no `current` finding `(file, line)` lies
+    within `_REREPORT_WINDOW` lines of it. A blocker with no path or line, and
+    an unknown state, stay. The model can miss a real finding on a re-review.
+    That is the cost of having no verdict command, and the notice says so.
+    """
+    if not prior.known or not prior.clears_on_rereview or not prior.blockers:
+        return prior
+    reported = list(current)
+    kept: list[PriorBlocker] = []
+    for b in prior.blockers:
+        if not b.path or b.line is None:
+            kept.append(b)
+            continue
+        reviewed = scope.touches(b.path, [b.line], outdated=False)
+        again = any(
+            f == b.path and abs(n - b.line) <= _REREPORT_WINDOW for f, n in reported
+        )
+        if not reviewed or again:
+            kept.append(b)
+    return PriorBlockers(
+        blockers=tuple(kept), known=True, hint=prior.hint,
+        clears_on_rereview=prior.clears_on_rereview,
+    )
 
 
 @dataclass(frozen=True)

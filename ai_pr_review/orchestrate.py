@@ -32,7 +32,12 @@ from ai_pr_review.review.outcome import (
     cap_review_outcome,
     classify_review_outcome,
 )
-from ai_pr_review.vcs._blockers import PriorBlockers, StaleScope, render_notice
+from ai_pr_review.vcs._blockers import (
+    PriorBlockers,
+    StaleScope,
+    drop_rereviewed,
+    render_notice,
+)
 from ai_pr_review.vcs.http import RetryExhaustedError
 from ai_pr_review.vcs.protocol import (
     DiffContext,
@@ -519,7 +524,11 @@ async def run_review(
     # are invariant under mypy. Wrap to satisfy the type checker.
     # GHSA-r6qw-75pj-xmjm: earlier open High/Critical findings also block
     # APPROVE, so a clean incremental run cannot approve over them.
-    prior_blockers = _load_prior_blockers(provider)
+    prior_blockers = drop_rereviewed(
+        _load_prior_blockers(provider),
+        StaleScope.from_diff(diff.diff_text, full=not cfg.is_incremental),
+        [(f.file, f.line) for f in kept if f.line is not None],
+    )
     outcome = cap_review_outcome(
         classify_review_outcome(
             [_AsFindingLike(f) for f in kept],

@@ -1841,3 +1841,67 @@ def test_full_run_passes_a_full_scope(tmp_path: Path) -> None:
 
 def test_orchestration_config_defaults_to_incremental() -> None:
     assert OrchestrationConfig().is_incremental is True
+
+
+# ---------------------------------------------------------------------------
+# Re-review clears a blocker (Bitbucket with verdict commands off)
+# ---------------------------------------------------------------------------
+
+_DB_DIFF = "diff --git a/app/db.py b/app/db.py\n--- a/app/db.py\n+++ b/app/db.py\n@@ -10 +10 @@\n-a\n+b\n"
+_OTHER_DIFF = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n"
+
+
+def _rereview_prior(*, clears: bool = True) -> PriorBlockers:
+    return PriorBlockers(
+        blockers=(PriorBlocker(severity="Critical", finding_id=3, path="app/db.py", line=10),),
+        clears_on_rereview=clears,
+    )
+
+
+def test_rereviewed_blocker_that_is_not_reported_again_clears(tmp_path: Path) -> None:
+    provider = _FakeProvider(prior=_rereview_prior())
+    result = _run_clean(provider, tmp_path, diff_text=_DB_DIFF)
+    assert result.outcome.event == "APPROVE"
+    assert provider.findings_calls[0]["usage_warning"] == ""
+
+
+def test_blocker_on_a_line_this_run_did_not_review_stays(tmp_path: Path) -> None:
+    provider = _FakeProvider(prior=_rereview_prior())
+    result = _run_clean(provider, tmp_path, diff_text=_OTHER_DIFF)
+    assert result.outcome.event == "COMMENT"
+    assert "F3 (Critical)" in provider.findings_calls[0]["usage_warning"]
+
+
+def test_blocker_stays_when_verdicts_are_the_only_way_to_clear(tmp_path: Path) -> None:
+    provider = _FakeProvider(prior=_rereview_prior(clears=False))
+    result = _run_clean(provider, tmp_path, diff_text=_DB_DIFF)
+    assert result.outcome.event == "COMMENT"
+
+
+def test_blocker_stays_when_the_run_reports_it_again(tmp_path: Path) -> None:
+    again = Finding(
+        severity="High", confidence=95, category="injection", source="security-reviewer",
+        file="app/db.py", line=11, finding="SQL injection", remediation="parameterize",
+    )
+    provider = _FakeProvider(prior=_rereview_prior())
+    result = _run_clean(
+        provider, tmp_path, diff_text=_DB_DIFF, cfg=OrchestrationConfig(extra_findings=(again,)),
+    )
+    assert result.outcome.event != "APPROVE"
+    assert "F3 (Critical)" in provider.findings_calls[0]["usage_warning"]
+
+
+def test_full_run_counts_every_line_as_reviewed(tmp_path: Path) -> None:
+    provider = _FakeProvider(prior=_rereview_prior())
+    result = _run_clean(
+        provider, tmp_path, diff_text=_OTHER_DIFF, cfg=OrchestrationConfig(is_incremental=False),
+    )
+    assert result.outcome.event == "APPROVE"
+
+
+def test_blocker_without_a_location_never_clears_on_rereview(tmp_path: Path) -> None:
+    prior = PriorBlockers(
+        blockers=(PriorBlocker(severity="Critical", finding_id=3),), clears_on_rereview=True,
+    )
+    result = _run_clean(_FakeProvider(prior=prior), tmp_path, diff_text=_DB_DIFF)
+    assert result.outcome.event == "COMMENT"

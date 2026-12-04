@@ -1515,9 +1515,11 @@ class BitbucketProvider:
                 "Post `/ai-pr-review fixed F<n>` when a finding is fixed, or use "
                 "`dismiss`, `false-positive` or `wont-fix`."
                 if self.config.verdicts
-                else "Verdict commands are off. Set `AI_BITBUCKET_VERDICTS=true` "
-                "so a maintainer can clear a finding."
+                else "Verdict commands are off, so a finding clears when a later review "
+                "covers its lines and does not report it again. "
+                "Set `AI_BITBUCKET_VERDICTS=true` for maintainer verdicts."
             ),
+            clears_on_rereview=not self.config.verdicts,
         )
 
     def resolve_stale(
