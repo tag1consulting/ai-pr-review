@@ -22,6 +22,15 @@ GitHub restricts `pull_request_target` on public repositories by default. A bloc
 | `auto` (opt in) | The run starts at once. An author whose `author_association` is in `AI_FORK_TRUSTED_ASSOCIATIONS` gets the normal pipeline. Any other author gets the fork profile and the caps. The engine does not read the approval status, so the workflow does not need `statuses: read`. |
 | `label` (opt in) | The run pauses until a maintainer approves the exact head commit. See [The label policy](#the-label-policy). |
 
+**Where the engine reads these settings.** Neither action has a `with:` input for `AI_FORK_POLICY` or the other `AI_FORK_*` settings. The engine reads them from the environment of the job step that runs the action. Set them in the `env:` of that step (or of the job):
+
+```yaml
+- uses: tag1consulting/ai-pr-review/container-action@main
+  env:
+    AI_FORK_POLICY: auto
+    AI_FORK_TRUST_NOBODY: 'true'
+```
+
 An unknown `AI_FORK_POLICY` value is ignored with a warning, and `label` applies. `label` is the safest policy that still allows a review, so an unknown value never gives the more open `auto`. A misspelled `block` also gives `label`, so check the warning in the job log after you set the policy. An unset or empty value gives the default, `block`.
 
 ## Enabling fork review
@@ -129,7 +138,7 @@ The approval covers one commit. After a push, the new commit has no status, and 
 Limits of the `label` policy:
 
 - The status names the head commit that the label event carried. A push while the maintainer was reading, before the label was added, is approved with the new head. The workflow rejects the approval if the pull request moved after the label event. It cannot know which commit the maintainer read.
-- Any token with `statuses: write` on the base repository can create the approval status. A workflow with write-all token permissions that runs fork code could create the status itself.
+- Any workflow or user with `statuses: write` on the base repository can create the `ai-pr-review/fork-approval` status. A workflow with write-all token permissions that runs fork code could create the status itself.
 - A skip comment stays after an approved run.
 
 ## Make a pause visible to a required check
@@ -150,7 +159,7 @@ The `auto` policy reduces risk. It does not remove it. Read [SECURITY.md](https:
 - **Forks get fewer analyzers.** The skipped analyzers return only when each one has a trusted configuration.
 - **Some analyzers read files from the fork tree.** dep-exists reads `.npmrc`, `.yarnrc` and `.cargo/config` to decide whether to skip itself, so a fork can silence findings about unknown packages for its own pull request. docs-drift-check uses `rg`, so `.gitignore`, `.ignore` and `.rgignore` can hide references to a deleted file. ruff and trufflehog still honor inline suppressions in fork files, and trufflehog follows symlinks in changed files. The engine reads SARIF files at the `AI_SARIF_PATHS` paths from the fork tree. `AI_POLICY_SOURCE=workspace` reads `policy.yml` from the fork tree.
 - **The credential check has gaps.** It does not look for `core.sshCommand`, `core.askPass`, `http.cookieFile`, `http.proxy` with a user name or `config.worktree`. Use `persist-credentials: false`.
-- **Another workflow that runs as the bot login can write a valid-looking ledger entry.** This has the same trust level as the summary and skip markers.
+- **Every workflow that posts with `GITHUB_TOKEN` shares the bot login.** All such workflows in the repository post as `github-actions[bot]`, so any of them can write a comment that the engine accepts as its own state. This includes ledger entries and the summary and skip markers. See [SECURITY.md](https://github.com/tag1consulting/ai-pr-review/blob/main/SECURITY.md).
 - **The gate covers the engine only.** Every other step in your workflow runs on every fork push. This includes `actions/checkout` of the fork head and any step that runs analyzers on the fork tree. Keep those steps free of secrets.
 - **Only a command that starts a review is gated.** Slash commands that make no model call are not.
 - **Self-hosted runners can keep files between jobs.** Use a clean runner for fork pull requests.
