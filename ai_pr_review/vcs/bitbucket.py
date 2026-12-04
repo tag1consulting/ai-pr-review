@@ -43,6 +43,12 @@ from ai_pr_review.findings.models import Finding, Severity
 from ai_pr_review.markdown_sections import strip_walkthrough_section
 from ai_pr_review.vcs._bitbucket_owners import load_verdict_owners
 from ai_pr_review.vcs._bitbucket_verdicts import apply_pending_verdicts
+from ai_pr_review.vcs._blockers import (
+    PriorBlockers,
+    StaleScope,
+    collect_prior_blockers,
+    scan_body,
+)
 from ai_pr_review.vcs._body import (
     compute_headline,
     format_body_finding,
@@ -1471,13 +1477,59 @@ class BitbucketProvider:
     # ------------------------------------------------------------------
     # resolve_stale — marker-gated comment cleanup (no separate threads)
     # ------------------------------------------------------------------
-    def resolve_stale(self, current_review_id: int | None = None) -> StaleResult:
+    def prior_blocking_findings(self) -> PriorBlockers:
+        """Earlier High/Critical findings in the bot's summary comment that
+        have no clearing verdict (GHSA-r6qw-75pj-xmjm).
+
+        Bitbucket has no threads. The summary comment lists the last run's
+        findings, and the notice from `render_notice` carries forward the
+        earlier blockers. The comment's own verdicts marker says which ones
+        a maintainer cleared. A verdict command posted since the last run is
+        applied during `post_findings`, so it takes effect on the next run.
+        Fails closed: an unknown bot identity or a read error returns
+        `PriorBlockers.unknown()`.
+        """
+        errors_before = len(self._errors)
+        try:
+            comments = self._list_summary_comments()
+            identity_ok = self._bot_account_id() is not None
+        except Exception as exc:  # noqa: BLE001 -- fail closed on any error
+            _log.warning("bitbucket: could not read earlier findings, APPROVE is blocked: %s", exc)
+            return PriorBlockers.unknown()
+        if not identity_ok or len(self._errors) != errors_before:
+            _log.warning(
+                "bitbucket: could not read earlier findings, APPROVE is blocked: %s",
+                "; ".join(self._errors[errors_before:]) or "bot identity unresolved",
+            )
+            return PriorBlockers.unknown()
+        if not comments:
+            return PriorBlockers()
+        body = _comment_body(comments[0])
+        return PriorBlockers(
+            blockers=collect_prior_blockers(
+                body_items=scan_body(body),
+                verdicts=extract_verdicts(body),
+                id_map=extract_id_map(body),
+            ),
+            hint=(
+                "Post `/ai-pr-review fixed F<n>` when a finding is fixed, or use "
+                "`dismiss`, `false-positive` or `wont-fix`."
+                if self.config.verdicts
+                else "Verdict commands are off. Set `AI_BITBUCKET_VERDICTS=true` "
+                "so a maintainer can clear a finding."
+            ),
+        )
+
+    def resolve_stale(
+        self, current_review_id: int | None = None, *, scope: StaleScope | None = None
+    ) -> StaleResult:
         """Bitbucket has no review-thread concept; "stale" cleanup means
         deleting OLD summary-marker comments that aren't the current one
         (already handled by post_summary's duplicate cleanup).
 
         For belt-and-suspenders, we re-list and delete duplicates here too.
-        Marker-gated via SUMMARY_MARKER_PREFIX (kind="summary").
+        Marker-gated via SUMMARY_MARKER_PREFIX (kind="summary"). `scope` is
+        accepted for the protocol and not used: there is no thread to keep.
         """
         comments = self._list_summary_comments()
         if len(comments) <= 1:

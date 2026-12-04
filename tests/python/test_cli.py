@@ -1661,6 +1661,7 @@ class TestCostCeilingSkipFindingsEndToEnd:
         AI_FAIL_ON_FINDINGS -- it's an independent gate from
         AI_FAIL_ON_COST_CEILING, and a clean skip should stay exit 0."""
         from ai_pr_review.review.runtime import SkipPlan
+        from ai_pr_review.vcs._blockers import PriorBlockers
         from ai_pr_review.vcs.protocol import SummaryResult, VcsProvider
 
         config = _make_config(fail_on_findings=True)
@@ -1668,6 +1669,7 @@ class TestCostCeilingSkipFindingsEndToEnd:
         provider.post_skip_comment.return_value = SummaryResult(
             comment_id=1, created=True, updated=False,
         )
+        provider.prior_blocking_findings.return_value = PriorBlockers()
         skip_plan = SkipPlan(
             reason="Pre-flight cost estimate exceeds ceiling",
             provider=provider,
@@ -1682,6 +1684,42 @@ class TestCostCeilingSkipFindingsEndToEnd:
             exit_code = await _run_review_async(config)
 
         assert exit_code == 0
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("known", [True, False])
+    async def test_fail_on_findings_exits_2_when_an_earlier_blocker_is_open(
+        self, tmp_path: Path, known: bool,
+    ) -> None:
+        """GHSA-r6qw-75pj-xmjm: a run with no findings of its own must not
+        exit 0 while an earlier Critical has no verdict, or while the
+        earlier state cannot be read."""
+        from ai_pr_review.review.runtime import SkipPlan
+        from ai_pr_review.vcs._blockers import PriorBlocker, PriorBlockers
+        from ai_pr_review.vcs.protocol import SummaryResult, VcsProvider
+
+        config = _make_config(fail_on_findings=True)
+        provider = MagicMock(spec=VcsProvider)
+        provider.post_skip_comment.return_value = SummaryResult(
+            comment_id=1, created=True, updated=False,
+        )
+        provider.prior_blocking_findings.return_value = (
+            PriorBlockers(blockers=(PriorBlocker(severity="Critical", finding_id=1),))
+            if known else PriorBlockers.unknown()
+        )
+        skip_plan = SkipPlan(
+            reason="Pre-flight cost estimate exceeds ceiling",
+            provider=provider,
+            is_cost_ceiling_skip=True,
+        )
+
+        with patch(
+            "ai_pr_review.review.runtime.build_review_runtime",
+            new=AsyncMock(return_value=skip_plan),
+        ):
+            from ai_pr_review.cli import _run_review_async
+            exit_code = await _run_review_async(config)
+
+        assert exit_code == 2
 
     @pytest.mark.anyio
     async def test_non_cost_ceiling_skip_ignores_fail_on_cost_ceiling_end_to_end(

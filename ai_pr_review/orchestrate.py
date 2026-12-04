@@ -32,6 +32,7 @@ from ai_pr_review.review.outcome import (
     cap_review_outcome,
     classify_review_outcome,
 )
+from ai_pr_review.vcs._blockers import PriorBlockers, StaleScope, render_notice
 from ai_pr_review.vcs.http import RetryExhaustedError
 from ai_pr_review.vcs.protocol import (
     DiffContext,
@@ -132,6 +133,36 @@ class OrchestrationConfig:
     # Show an evidence label and score beside each finding (findings/badge.py).
     # Display only. Mirrors ReviewConfig.finding_badges.
     finding_badges: bool = False
+    # GHSA-r6qw-75pj-xmjm: an incremental run resolves only the bot threads
+    # on lines its diff changed. Defaults to True, the safe value.
+    is_incremental: bool = True
+
+
+def _load_prior_blockers(provider: VcsProvider) -> PriorBlockers:
+    """Read the earlier open High/Critical findings (GHSA-r6qw-75pj-xmjm).
+
+    Fails closed: a provider without the method, an exception, or a result
+    of the wrong type all give `PriorBlockers.unknown()`, which blocks
+    APPROVE.
+    """
+    method = getattr(provider, "prior_blocking_findings", None)
+    if method is None:
+        logger.warning("provider has no prior_blocking_findings; APPROVE is blocked this run")
+        return PriorBlockers.unknown()
+    try:
+        prior = method()
+    except Exception as exc:  # noqa: BLE001 -- fail closed on any error
+        logger.warning("prior_blocking_findings failed, APPROVE is blocked this run: %s", exc)
+        return PriorBlockers.unknown()
+    if not isinstance(prior, PriorBlockers):
+        logger.warning("prior_blocking_findings returned %r; APPROVE is blocked this run", prior)
+        return PriorBlockers.unknown()
+    if prior.blocks_approval:
+        logger.warning(
+            "PRIOR_BLOCKERS known=%s open=%s",
+            prior.known, ",".join(b.label for b in prior.blockers) or "-",
+        )
+    return prior
 
 
 TokenRenderer = Callable[
@@ -257,7 +288,8 @@ def _post_skip(
                 )
     outcome = cap_review_outcome(
         classify_review_outcome(
-            [_AsFindingLike(f) for f in kept], [f.name for f in failed_agents], cfg.mode
+            [_AsFindingLike(f) for f in kept], [f.name for f in failed_agents], cfg.mode,
+            prior_blockers=_load_prior_blockers(provider).labels(),
         ),
         cfg.approval_ceiling,
     )
@@ -453,11 +485,15 @@ async def run_review(
     # classify_review_outcome's Protocol declares severity: str; Finding's
     # Literal["Critical", ...] is technically a subtype but Protocol attrs
     # are invariant under mypy. Wrap to satisfy the type checker.
+    # GHSA-r6qw-75pj-xmjm: earlier open High/Critical findings also block
+    # APPROVE, so a clean incremental run cannot approve over them.
+    prior_blockers = _load_prior_blockers(provider)
     outcome = cap_review_outcome(
         classify_review_outcome(
             [_AsFindingLike(f) for f in kept],
             [f.name for f in failures],
             cfg.mode,
+            prior_blockers=prior_blockers.labels(),
         ),
         cfg.approval_ceiling,
     )
@@ -493,6 +529,11 @@ async def run_review(
                 "usage warning renderer raised (head_sha=%s): %s",
                 diff.head_sha, exc, exc_info=True,
             )
+    # The notice names the open earlier blockers. It also keeps them readable
+    # by the next run after this body replaces the one that listed them.
+    blocker_notice = render_notice(prior_blockers)
+    if blocker_notice:
+        usage_warning = blocker_notice + ("\n\n" + usage_warning if usage_warning else "")
 
     # Phase 4: post summary then findings (AC5 ordering).
     #
@@ -597,7 +638,10 @@ async def run_review(
     if summary_result.ok and not findings_failed:
         try:
             posted_review_id = findings_result.review_id if findings_result is not None else None
-            stale_result = provider.resolve_stale(current_review_id=posted_review_id)
+            stale_result = provider.resolve_stale(
+                current_review_id=posted_review_id,
+                scope=StaleScope.from_diff(diff.diff_text, full=not cfg.is_incremental),
+            )
         except RetryExhaustedError as exc:
             # Partial progress (threads resolved before the error) is lost here
             # because providers raise before returning a partial StaleResult.

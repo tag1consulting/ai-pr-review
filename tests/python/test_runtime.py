@@ -21,6 +21,7 @@ from ai_pr_review.review.runtime import (
     _warn_if_context_enrichment_inert,
     build_review_runtime,
 )
+from ai_pr_review.vcs._blockers import PriorBlockers
 from ai_pr_review.vcs.protocol import (
     FindingsResult,
     StaleResult,
@@ -126,6 +127,9 @@ class _FakeProvider:
 
     def resolve_stale(self) -> StaleResult:
         return StaleResult(threads_resolved=0, reviews_dismissed=0)
+
+    def prior_blocking_findings(self) -> PriorBlockers:
+        return PriorBlockers()
 
     def advance_sha_watermark(self, new_sha: str) -> bool:
         return False
