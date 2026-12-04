@@ -189,12 +189,12 @@ def _attr_source_args(git: list[str], base_ref: str) -> list[str]:
 # Extensions of files that are binary by nature. A file with one of these
 # extensions and content that is not UTF-8 text may show no hunks. Every other
 # changed file with no hunks is treated as hidden text. Runnable formats (so, dll,
-# dylib, exe, jar, class, pyc, wasm, o, a) are left out on purpose: a change to one
+# dylib, exe, jar, war, ear, class, pyc, wasm, o, a) are left out on purpose: a change to one
 # of them is code the reviewers cannot read, so it must not be approved.
 _BINARY_EXTENSIONS = frozenset({
     "png", "jpg", "jpeg", "gif", "bmp", "ico", "webp", "tif", "tiff", "avif", "heic",
     "woff", "woff2", "ttf", "otf", "eot",
-    "zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "tar", "war",
+    "zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "tar",
     "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods",
     "mp3", "mp4", "wav", "ogg", "webm", "mov", "avi", "flac",
     "sqlite", "db",

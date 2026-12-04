@@ -394,7 +394,7 @@ def test_a_dotfile_named_like_an_extension_is_not_exempt(repo: _Repo) -> None:
     assert _diff(repo, head, ignore_merge_commits=False).unreviewed_text_files == [".png"]
 
 
-@pytest.mark.parametrize("name", ["lib.so", "tool.dll", "x.dylib", "run.exe", "app.jar", "A.class", "m.pyc", "m.wasm", "x.o", "x.a"])
+@pytest.mark.parametrize("name", ["lib.so", "tool.dll", "x.dylib", "run.exe", "app.jar", "app.war", "app.ear", "A.class", "m.pyc", "m.wasm", "x.o", "x.a"])
 def test_runnable_binary_formats_block_approval(repo: _Repo, name: str) -> None:
     repo.write(name, b"\x7fELF\x00\xff\xfe\x00")
     head = repo.commit("pr")
