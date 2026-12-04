@@ -56,7 +56,8 @@ An attacker is anyone who can open a fork pull request. They control the diff, t
 The controls for a non-trusted author are these:
 
 - **A scrubbed environment.** Every analyzer and git subprocess gets an allowlist-only environment. No LLM key, `GH_TOKEN`, `GITHUB_TOKEN` or `ACTIONS_*` value reaches it. This applies to every run.
-- **A fork-safe analyzer set.** Only analyzers with a trusted or isolated configuration run. Suppression rules come from the base branch.
+- **A fork-safe analyzer set.** Only analyzers with a trusted or isolated configuration run.
+- **Repo config from the base branch.** On every gated fork run, `policy.yml` and the local suppression rules come from the base branch, whatever `AI_POLICY_SOURCE` says.
 - **A credential check.** The review pauses when `.git/config` holds a persisted credential.
 - **Dropped and neutralized text.** The prompts carry no PR body, commit message, open-issue title or branch name. The engine strips invisible characters and escapes closing tags in untrusted embeds on every run.
 - **A clamped output.** The review event is COMMENT, suggestions are off, a fixed banner starts each comment, and the text has no external link or image. Mentions and cross references are neutralized on a fork run only. On every run, the engine scrubs secrets from every outbound string, and unreadable agent output forces COMMENT.
@@ -77,7 +78,7 @@ These limits remain:
 - **A persisted checkout credential pauses a fork run.** The `actions/checkout` step must set `persist-credentials: false`. The credential check does not cover `core.sshCommand`, `core.askPass`, `http.cookieFile`, `http.proxy` with a user name or `config.worktree`.
 - **Forks get fewer analyzers.** eslint, golangci-lint, semgrep, shellcheck, hadolint and kube-linter do not run on a fork until each one has a trusted configuration.
 - **dep-exists and docs-drift-check read files from the fork tree.** A fork can silence findings about unknown packages for its own pull request and can hide references to a deleted file. ruff and trufflehog still honor inline suppressions, and trufflehog follows symlinks in changed files.
-- **The engine reads SARIF files from the fork tree** (`AI_SARIF_PATHS`). `AI_POLICY_SOURCE=workspace` also reads `policy.yml` from the fork tree.
+- **The engine reads SARIF files from the fork tree** (`AI_SARIF_PATHS`).
 - **The gate applies to GitHub only.** GitLab and Bitbucket runs are not gated.
 - **Other workflow steps are not covered.** Every other step in your workflow runs on every fork push. Keep them free of secrets.
 

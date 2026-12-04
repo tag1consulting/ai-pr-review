@@ -218,7 +218,7 @@ See the table in [Suppression rules](suppression.md) for the `verify` values, wh
 
 If the check confirms that the version exists, the suppression stands. If the check cannot confirm it, the engine keeps the finding. This covers a lookup error and a version that is not found. The engine does not support private registries (GHCR, GCR, ECR).
 
-Consuming repos can add **local suppressions** at `.ai-pr-review/suppressions.json` (with `.github/ai-pr-review/suppressions.json` as the fallback). The engine merges them with the global rules at runtime.
+Consuming repos can add **local suppressions** at `.ai-pr-review/suppressions.json` (with `.github/ai-pr-review/suppressions.json` as the fallback). The engine reads the file from the base ref by the same rule as `policy.yml` and merges the rules with the global rules at runtime. The review body names the count and ids of the rules that hid findings.
 
 ## LLM judge pass
 
