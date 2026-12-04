@@ -26,9 +26,10 @@ import httpx
 from ai_pr_review.findings.models import Finding
 from ai_pr_review.vcs._blockers import (
     BLOCKING_SEVERITIES,
-    PriorBlocker,
     PriorBlockers,
     StaleScope,
+    collect_prior_blockers,
+    scan_body,
 )
 from ai_pr_review.vcs._body import (
     TOKEN_TABLE_OPEN_MARKER,
@@ -59,6 +60,7 @@ from ai_pr_review.vcs.marker import (
     build_inline_meta_marker,
     build_summary_marker,
     build_usage_block,
+    extract_id_map,
     extract_summary_sha,
     has_skip_marker,
 )
@@ -1073,19 +1075,29 @@ class GitLabProvider:
             )
             return PriorBlockers.unknown()
 
-        blockers: list[PriorBlocker] = []
+        thread_items: list[tuple[str, int | None, list[str | None], str]] = []
+        resolved_fps: set[str] = set()
+        open_fps: set[str] = set()
         for disc in discussions:
             notes = disc.get("notes") or []
             if not notes:
                 continue
             first = notes[0]
-            if not first.get("resolvable", False) or first.get("resolved", False):
+            if not first.get("resolvable", False):
                 continue
             body = str(first.get("body") or "")
             author = ((first.get("author") or {}).get("username")) or None
             if not is_owned_by_us(body, author, bot_username, kind="inline"):
                 continue
             meta = extract_inline_meta(body)
+            if first.get("resolved", False):
+                # Anyone who can resolve a discussion clears its finding on
+                # GitLab. That is the documented limit: there is no verdict system.
+                if meta and meta.fp:
+                    resolved_fps.add(meta.fp)
+                continue
+            if meta and meta.fp:
+                open_fps.add(meta.fp)
             severity = meta.sev if meta else None
             if severity is None:
                 match = _HEADER_SEVERITY_RE.search(body.splitlines()[0] if body else "")
@@ -1096,14 +1108,39 @@ class GitLabProvider:
             path = position.get("new_path") or position.get("old_path") or ""
             line = position.get("new_line") or position.get("old_line")
             location = f"{path}:{line}" if path and isinstance(line, int) else str(path)
-            blockers.append(PriorBlocker(
-                severity=str(severity), fingerprint=meta.fp if meta else None,
-                location=location,
-            ))
-        blockers.sort(key=lambda b: (b.severity != "Critical", b.location))
+            thread_items.append(
+                (str(severity), None, [meta.fp if meta else None], location)
+            )
+
+        # The bot's own summary note lists findings that have no inline thread,
+        # and the notice carries earlier blockers forward. Without it, a High
+        # finding that only the summary lists would stop blocking on the next run.
+        # A fingerprint that is still open in another discussion stays open.
+        verdicts = {fp: "dismissed" for fp in resolved_fps - open_fps}
+        summary_body = ""
+        try:
+            summaries = self._list_summary_notes()
+        except Exception as exc:  # noqa: BLE001 -- fail closed on any error
+            logger.warning("gitlab: could not read the summary note, APPROVE is blocked: %s", exc)
+            return PriorBlockers.unknown()
+        if len(self._errors) != errors_before:
+            logger.warning(
+                "gitlab: could not read the summary note, APPROVE is blocked: %s",
+                "; ".join(self._errors[errors_before:]),
+            )
+            return PriorBlockers.unknown()
+        if summaries:
+            summary_body = str(summaries[0].get("body") or "")
+        blockers = collect_prior_blockers(
+            body_items=scan_body(summary_body),
+            thread_items=thread_items,
+            verdicts=verdicts,
+            id_map=extract_id_map(summary_body),
+        )
         return PriorBlockers(
-            blockers=tuple(blockers),
-            hint="Resolve each discussion when its finding is fixed.",
+            blockers=blockers,
+            hint="Resolve each discussion when its finding is fixed. A finding "
+            "that only the summary lists clears when a full review no longer reports it.",
         )
 
     def resolve_stale(

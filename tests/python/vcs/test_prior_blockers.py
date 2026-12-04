@@ -125,7 +125,8 @@ def test_stale_scope_from_diff() -> None:
 
 
 def _gitlab(discussions: list[dict[str, Any]] | None, *, bot: str | None = "ai-bot",
-            status: int = 200) -> tuple[GitLabProvider, list[str]]:
+            status: int = 200, notes: list[dict[str, Any]] | None = None
+            ) -> tuple[GitLabProvider, list[str]]:
     resolved: list[str] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
@@ -136,6 +137,8 @@ def _gitlab(discussions: list[dict[str, Any]] | None, *, bot: str | None = "ai-b
         if req.method == "PUT" and "/discussions/" in req.url.path:
             resolved.append(req.url.path.rsplit("/", 1)[-1])
             return httpx.Response(200, json={})
+        if req.method == "GET" and req.url.path.endswith("/notes"):
+            return httpx.Response(200, json=notes or [])
         return httpx.Response(200, json=[])
 
     cfg = GitLabConfig(project_id_or_path="42", mr_iid=1, token="t",
@@ -166,6 +169,36 @@ def test_gitlab_unresolved_bot_critical_is_a_blocker() -> None:
     pb = prov.prior_blocking_findings()
     assert pb.known is True
     assert [(b.label, b.severity) for b in pb.blockers] == [("`app/db.py:10`", "Critical")]
+
+
+def _gl_summary(body: str, *, author: str = "ai-bot") -> dict[str, Any]:
+    from ai_pr_review.vcs.marker import SUMMARY_MARKER_PREFIX
+
+    return {"id": 9, "body": f"{SUMMARY_MARKER_PREFIX} -->\n{body}", "author": {"username": author}}
+
+
+def test_gitlab_summary_note_blocker_without_a_discussion_still_blocks() -> None:
+    """A High finding that only the summary note lists (no inline thread)
+    must keep blocking APPROVE on a later incremental run."""
+    notice = render_notice(PriorBlockers(blockers=(PriorBlocker(severity="High", finding_id=7),)))
+    prov, _ = _gitlab([], notes=[_gl_summary("- ⛔ **[Critical]** **[F1]** [a] text\n" + notice)])
+    pb = prov.prior_blocking_findings()
+    assert pb.known is True
+    assert sorted(b.label for b in pb.blockers) == ["F1", "F7"]
+
+
+def test_gitlab_forged_summary_note_is_ignored() -> None:
+    prov, _ = _gitlab([], notes=[_gl_summary("- ⛔ **[Critical]** **[F1]** text", author="mallory")])
+    assert prov.prior_blocking_findings().blockers == ()
+
+
+def test_gitlab_resolved_discussion_clears_its_summary_entry() -> None:
+    """Anyone can resolve on GitLab. A resolved discussion clears the finding
+    the summary note lists under the same fingerprint."""
+    fp = fingerprint(_CRIT)
+    body = "- ⛔ **[Critical]** **[F1]** [a] text\n" + build_id_map_marker({fp: 1})
+    prov, _ = _gitlab([_gl_disc("d1", resolved=True)], notes=[_gl_summary(body)])
+    assert prov.prior_blocking_findings().blockers == ()
 
 
 def test_gitlab_unknown_identity_fails_closed() -> None:
