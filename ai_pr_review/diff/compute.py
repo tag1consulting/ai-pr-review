@@ -188,14 +188,15 @@ def _attr_source_args(git: list[str], base_ref: str) -> list[str]:
 
 # Extensions of files that are binary by nature. A file with one of these
 # extensions and content that is not UTF-8 text may show no hunks. Every other
-# changed file with no hunks is treated as hidden text.
+# changed file with no hunks is treated as hidden text. Runnable formats (so, dll,
+# dylib, exe, jar, class, pyc, wasm, o, a) are left out on purpose: a change to one
+# of them is code the reviewers cannot read, so it must not be approved.
 _BINARY_EXTENSIONS = frozenset({
     "png", "jpg", "jpeg", "gif", "bmp", "ico", "webp", "tif", "tiff", "avif", "heic",
     "woff", "woff2", "ttf", "otf", "eot",
-    "zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "tar", "jar", "war",
+    "zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "tar", "war",
     "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods",
     "mp3", "mp4", "wav", "ogg", "webm", "mov", "avi", "flac",
-    "so", "dll", "dylib", "exe", "o", "a", "class", "pyc", "wasm",
     "sqlite", "db",
 })
 _TEXT_PROBE_BYTES = 8192
@@ -233,6 +234,24 @@ def _is_utf8_text(data: bytes) -> bool:
     return True
 
 
+def _extension(path: str) -> str:
+    """The lower-case extension of the file name, or "" when it has none.
+
+    A leading dot is part of the name, so ``.png`` has no extension.
+    """
+    name = path.rsplit("/", 1)[-1]
+    if "." not in name.lstrip("."):
+        return ""
+    return name.rpartition(".")[2].lower()
+
+
+def _header_path(line: str) -> str:
+    """Best-effort new path from a ``diff --git a/<old> b/<new>`` header line."""
+    rest = line[len("diff --git "):]
+    path = rest.rsplit(" b/", 1)[-1] if " b/" in rest else rest
+    return path.strip().strip('"')
+
+
 def _unreviewed_text_files(git: list[str], diff_text: str) -> list[str]:
     """Changed files whose content changed but whose diff shows no hunks.
 
@@ -241,32 +260,49 @@ def _unreviewed_text_files(git: list[str], diff_text: str) -> list[str]:
     reviewers did not see the change. Such a file is safe to skip only when
     its name has a binary extension and its new content is not UTF-8 text.
     Every other file is returned, and the caller must not approve the review.
+
+    A deletion is recognized from the block itself (a ``deleted file mode``
+    line or an all-zero new blob id), never from a missing parsed path. When the
+    parsed files and the diff blocks do not match one to one, every block is
+    judged by its own header and the binary exemption is not used, so a parser
+    disagreement cannot hide a file.
     """
     files = parse_diff(diff_text)
-    blocks: list[tuple[str, bool]] = []  # (new blob id, has hunk) per "diff --git" block
+    # One entry per "diff --git" block: header path, new blob id, has hunk, is deletion.
+    blocks: list[list[object]] = []
     for line in diff_text.split("\n"):
         if line.startswith("diff --git "):
-            blocks.append(("", False))
+            blocks.append([_header_path(line), "", False, False])
         elif not blocks:
             continue
         elif line.startswith("@@"):
-            blocks[-1] = (blocks[-1][0], True)
-        elif not blocks[-1][1] and line.startswith("index ") and ".." in line:
-            new_oid = line[len("index "):].split("..", 1)[1].split(" ", 1)[0]
-            blocks[-1] = (new_oid, False)
+            blocks[-1][2] = True
+        elif line.startswith("deleted file mode"):
+            blocks[-1][3] = True
+        elif not blocks[-1][2] and line.startswith("index ") and ".." in line:
+            blocks[-1][1] = line[len("index "):].split("..", 1)[1].split(" ", 1)[0]
+
+    matched = len(files) == len(blocks)
+    if not matched:
+        logger.warning(
+            "diff parser mismatch: %d files and %d blocks. Judging each block by its own header.",
+            len(files), len(blocks),
+        )
 
     unreviewed: list[str] = []
-    for fd, (new_oid, has_hunk) in zip(files, blocks, strict=False):
-        if has_hunk or not new_oid or fd.new_path is None:
+    for i, (header, new_oid_obj, has_hunk_obj, deleted_obj) in enumerate(blocks):
+        new_oid = str(new_oid_obj)
+        if has_hunk_obj or not new_oid or deleted_obj or set(new_oid) == {"0"}:
             continue  # shown, a header-only change, or a deletion
-        if set(new_oid) == {"0"} or _blob_size(git, new_oid) == 0:
+        parsed_path = files[i].new_path if matched else None
+        path = parsed_path or str(header) or "<unknown path>"
+        if _blob_size(git, new_oid) == 0:
             continue  # an empty file has no hunks and nothing to hide
-        ext = fd.new_path.rsplit("/", 1)[-1].rpartition(".")[2].lower()
-        if ext in _BINARY_EXTENSIONS:
+        if matched and _extension(path) in _BINARY_EXTENSIONS:
             head = _blob_head(git, new_oid)
             if head is not None and not _is_utf8_text(head):
                 continue
-        unreviewed.append(fd.new_path)
+        unreviewed.append(path)
     return unreviewed
 
 
@@ -644,7 +680,15 @@ def compute_diff(
                 label = f"incremental, filtered ({diff_base[:7]}..{head_sha[:7]})"
         # filtered_files is None and fallback_reason == "" means no qualifying merges — no-op
 
-    unreviewed = _unreviewed_text_files(git, diff_text)
+    # The guard reads the whole PR range, not only the part since the watermark. A
+    # run that saw a hidden file and did not approve moves the watermark past it, and
+    # an incremental diff would then no longer hold the file.
+    guard_text = diff_text
+    if incremental:
+        guard_text = _diff_variants(
+            git, f"refs/remotes/origin/{base_ref}...{head_sha}", excludes, attr_args
+        )[2]
+    unreviewed = _unreviewed_text_files(git, guard_text)
     if unreviewed:
         logger.warning(
             "%d changed text file(s) show no hunks in the diff, so the reviewers cannot "

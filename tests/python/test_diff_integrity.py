@@ -307,3 +307,96 @@ def test_run_compute_passes_unreviewed_files(
     )
     payload = run_compute(cfg)
     assert payload["unreviewed_text_files"] == ["app.js"]
+
+
+# --- follow-ups from the automated review of the first fix --------------------
+
+
+def test_unreviewed_file_stays_flagged_on_a_later_incremental_run(repo: _Repo) -> None:
+    """The guard must not depend on the watermark.
+
+    The first run saw the hidden file and did not approve. A later push moves the
+    watermark past it, so an incremental diff no longer holds the file. The guard
+    reads the whole PR range, so the file still blocks approval.
+    """
+    repo.write("app.js", b"console.log('x');\n//\x00\n")
+    first = repo.commit("pr: hidden text file")
+    repo.write("notes.txt", "a later, harmless change\n")
+    second = repo.commit("pr: trivial push")
+
+    result = _diff(repo, second, last_reviewed_sha=first, ignore_merge_commits=False)
+    assert result.is_incremental is True
+    assert "app.js" not in result.diff_text  # the incremental diff alone cannot show it
+    assert result.unreviewed_text_files == ["app.js"]
+
+
+def test_clean_pr_has_no_unreviewed_files_on_an_incremental_run(repo: _Repo) -> None:
+    repo.write("b.txt", "one\n")
+    first = repo.commit("pr")
+    repo.write("c.txt", "two\n")
+    second = repo.commit("pr 2")
+
+    result = _diff(repo, second, last_reviewed_sha=first, ignore_merge_commits=False)
+    assert result.is_incremental is True
+    assert result.unreviewed_text_files == []
+
+
+_BLOCK = (
+    "diff --git a/{p} b/{p}\n"
+    "index 1111111..2222222 100644\n"
+    "Binary files a/{p} and b/{p} differ\n"
+)
+
+
+def test_block_and_file_count_mismatch_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A parser disagreement must not turn into 'nothing is unreviewed'."""
+    diff_text = _BLOCK.format(p="a.js") + _BLOCK.format(p="b.js")
+    real = compute_mod.parse_diff
+    monkeypatch.setattr(compute_mod, "parse_diff", lambda text: real(text)[:1])
+    monkeypatch.setattr(compute_mod, "_blob_size", lambda git, oid: 10)
+    monkeypatch.setattr(compute_mod, "_blob_head", lambda git, oid: None)
+
+    result = compute_mod._unreviewed_text_files(["git"], diff_text)
+    assert sorted(result) == ["a.js", "b.js"], "every block must be reported, not only the parsed ones"
+
+
+def test_changed_block_without_a_new_path_is_not_taken_for_a_deletion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    diff_text = _BLOCK.format(p="a.js")
+    real = compute_mod.parse_diff
+
+    def _no_new_path(text: str) -> list:
+        files = real(text)
+        for fd in files:
+            fd.new_path = None
+        return files
+
+    monkeypatch.setattr(compute_mod, "parse_diff", _no_new_path)
+    monkeypatch.setattr(compute_mod, "_blob_size", lambda git, oid: 10)
+    monkeypatch.setattr(compute_mod, "_blob_head", lambda git, oid: None)
+
+    assert compute_mod._unreviewed_text_files(["git"], diff_text) == ["a.js"]
+
+
+def test_a_real_deletion_is_still_not_flagged(repo: _Repo) -> None:
+    (repo.path / "a.txt").unlink()
+    head = repo.commit("pr: delete a file")
+
+    assert _diff(repo, head, ignore_merge_commits=False).unreviewed_text_files == []
+
+
+def test_a_dotfile_named_like_an_extension_is_not_exempt(repo: _Repo) -> None:
+    """``.png`` is a file name with no extension. It is not an image."""
+    repo.write(".png", b"echo x\n\x00\xff\xfe\n")
+    head = repo.commit("pr")
+
+    assert _diff(repo, head, ignore_merge_commits=False).unreviewed_text_files == [".png"]
+
+
+@pytest.mark.parametrize("name", ["lib.so", "tool.dll", "x.dylib", "run.exe", "app.jar", "A.class", "m.pyc", "m.wasm", "x.o", "x.a"])
+def test_runnable_binary_formats_block_approval(repo: _Repo, name: str) -> None:
+    repo.write(name, b"\x7fELF\x00\xff\xfe\x00")
+    head = repo.commit("pr")
+
+    assert _diff(repo, head, ignore_merge_commits=False).unreviewed_text_files == [name]
