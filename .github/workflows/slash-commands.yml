@@ -618,7 +618,7 @@ jobs:
           - `/ai-pr-review rescan` — force full diff re-review
           - `/ai-pr-review review-full` — run all agents (full mode). `/ai-pr-review full` is an alias
           - `/ai-pr-review skip` — suppress the next automated review
-          - `/ai-pr-review dismiss` — reply to an **inline** finding to mark it as a false positive (resolves that thread; dismisses the review when all threads are resolved; approves the PR if that clears the last active finding and you are an org member who is not the PR author)
+          - `/ai-pr-review dismiss`: reply to an **inline** finding to mark it as a false positive. It resolves that thread, dismisses the review when all threads are resolved, and approves the PR if that clears the last active finding and you are an org member who is not the PR author
           - `/ai-pr-review dismiss F<n>` — dismiss a **body-level** finding by its stable ID (e.g. `/ai-pr-review dismiss F1`); IDs appear in the **`### Findings not attached to specific lines`** section. IDs are stable across review cycles — `F1` always refers to the same finding on this PR.
           - `/ai-pr-review false-positive [F<n>] [reason]` — record finding as false positive in the learning loop; use `F<n>` for body-level findings; a reply on an inline finding also resolves the thread and dismisses/approves like `dismiss`
           - `/ai-pr-review wont-fix [F<n>] [reason]` — record finding as intentional in the learning loop; use `F<n>` for body-level findings; a reply on an inline finding also resolves the thread and dismisses/approves like `dismiss`
