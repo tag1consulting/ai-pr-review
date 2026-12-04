@@ -17,6 +17,32 @@ DEFAULT_FORK_POLICY = "block"
 # which is NOT the default. Only an unset or empty value gets DEFAULT_FORK_POLICY.
 SAFEST_FORK_POLICY = "label"
 DEFAULT_TRUSTED_ASSOCIATIONS = ("OWNER", "COLLABORATOR")
+_TRUST_NOBODY_TRUE = frozenset({"true", "1", "yes", "on", "y", "t", "enabled"})
+_TRUST_NOBODY_FALSE = frozenset({"false", "0", "no", "off", "n", "f", "disabled"})
+# Unknown values already warned about in this process, so each one warns once.
+_TRUST_NOBODY_WARNED: set[str] = set()
+
+
+def parse_trust_nobody(raw: str | None) -> bool:
+    """Parse ``AI_FORK_TRUST_NOBODY``. It fails closed.
+
+    Unset, empty or whitespace gives ``False``, because a workflow forwards an unset variable as an
+    empty string. A known true or false spelling (any case) gives that value. Any other value gives
+    ``True`` (trust nobody) and one warning per process for that value."""
+    value = (raw or "").strip().lower()
+    if not value or value in _TRUST_NOBODY_FALSE:
+        return False
+    if value in _TRUST_NOBODY_TRUE:
+        return True
+    if value not in _TRUST_NOBODY_WARNED:
+        _TRUST_NOBODY_WARNED.add(value)
+        shown = "".join(c for c in (raw or "").strip()[:40] if c.isprintable())
+        print(
+            f"WARNING: AI_FORK_TRUST_NOBODY={shown!r} is not a recognized true or false value. "
+            "No author is trusted.",
+            file=sys.stderr,
+        )
+    return True
 
 
 def parse_trusted_associations(raw: str | None) -> tuple[str, ...]:

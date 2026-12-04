@@ -17,6 +17,7 @@ from ai_pr_review.fork_policy import (
     DEFAULT_FORK_POLICY,
     FORK_POLICIES,
     SAFEST_FORK_POLICY,
+    parse_trust_nobody,
     resolve_trusted_associations,
 )
 
@@ -1073,7 +1074,8 @@ class ReviewConfig(BaseModel):
             # An unset or empty value (a workflow that forwards an unset variable) gets the default.
             fork_policy=os.environ.get("AI_FORK_POLICY", "").strip() or DEFAULT_FORK_POLICY,
             fork_trusted_associations=resolve_trusted_associations(
-                os.environ.get("AI_FORK_TRUSTED_ASSOCIATIONS"), _bool("AI_FORK_TRUST_NOBODY")),
+                os.environ.get("AI_FORK_TRUSTED_ASSOCIATIONS"),
+                parse_trust_nobody(os.environ.get("AI_FORK_TRUST_NOBODY"))),
             fail_on_fork_gate=_bool("AI_FAIL_ON_FORK_GATE"),
             event_name=os.environ.get("GITHUB_EVENT_NAME", "").strip(),
             fail_on_cost_ceiling=_bool("AI_FAIL_ON_COST_CEILING"),
