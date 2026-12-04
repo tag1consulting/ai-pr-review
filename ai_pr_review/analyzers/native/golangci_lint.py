@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import subprocess
 import tempfile
@@ -28,23 +29,52 @@ _TIMEOUT_SECS = 120
 _HIGH_SEVERITY_LINTERS = frozenset({"errcheck", "govet", "staticcheck"})
 
 
+# Where Go fetches a module that is not in the cache. This is the public module proxy.
+# It serves archives and runs no code. The value has no ",direct", so Go never talks to
+# a version control host named in the PR's go.mod. An operator can set GOPROXY in the
+# environment of the engine process (for example an internal mirror, or "off" to fetch
+# nothing). The pull request cannot set it, because the analyzer environment is scrubbed.
+_DEFAULT_GOPROXY = "https://proxy.golang.org"
+
+
 def _go_env() -> dict[str, str]:
     """Go settings that keep the PR's module from choosing what the toolchain runs or fetches.
 
-    No toolchain switch from go.mod, no go.work, no change to go.mod, no cgo
-    (a cgo directive passes flags to the C compiler), and no module download.
-    A module whose dependencies are not already in the cache then fails to
-    load, and golangci-lint is skipped for it.
+    No toolchain switch from go.mod, no go.work, no change to go.mod or go.sum, and no
+    cgo (a cgo directive passes flags to the C compiler). A dependency that is not in the
+    cache is downloaded from the module proxy into a per-run cache inside the temp HOME,
+    and go.sum still has to match it. ``GOVCS=*:off`` stops any direct fetch from a
+    version control host. A module that still cannot load makes golangci-lint skip with
+    a warning that names the cause.
     """
+    home = Path(run_home())
     return {
-        # Go writes its build cache under HOME by default. Keep it in the temp HOME.
-        "GOCACHE": str(Path(run_home()) / "go-build"),
+        # Go writes its caches under HOME by default. Keep them in the temp HOME.
+        "GOCACHE": str(home / "go-build"),
+        "GOMODCACHE": str(home / "go-mod"),
         "GOTOOLCHAIN": "local",
         "GOWORK": "off",
         "GOFLAGS": "-mod=readonly",
         "CGO_ENABLED": "0",
-        "GOPROXY": "off",
+        "GOPROXY": os.environ.get("GOPROXY", "").strip() or _DEFAULT_GOPROXY,
+        "GOVCS": "*:off",
     }
+
+
+_MODULE_LOAD_MARKERS = (
+    "GOPROXY", "go.sum", "no required module", "cannot find module", "module lookup disabled",
+    "missing go.sum entry", "go: downloading", "reading ", "dial tcp",
+)
+
+
+def _module_load_hint(stderr: str) -> str:
+    """A short pointer when the failure looks like a module download problem."""
+    if any(marker in stderr for marker in _MODULE_LOAD_MARKERS):
+        return (
+            " The Go modules could not be loaded (a missing go.sum entry, or the module "
+            "proxy is not reachable). Set GOPROXY for the engine to use a mirror."
+        )
+    return ""
 
 
 def _find_module_root(go_files: list[str]) -> Path | None:
@@ -117,8 +147,8 @@ def _run_golangci_lint(changed_files: ChangedFiles, diff_file: Path) -> list[Fin
 
         if result.returncode not in (0, 1):
             logger.warning(
-                "[ai-pr-review] WARNING: golangci-lint exited %d; skipping. stderr: %s",
-                result.returncode, result.stderr[:200],
+                "[ai-pr-review] WARNING: golangci-lint exited %d; skipping.%s stderr: %s",
+                result.returncode, _module_load_hint(result.stderr), result.stderr[:200],
             )
             return []
 

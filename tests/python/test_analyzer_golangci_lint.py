@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -126,9 +127,68 @@ class TestRunGolangciLintGuards:
         assert "--no-config" in argv
         assert not any(a in ("-c", "--config") or a.startswith("--config=") for a in argv)
         env = mock_run.call_args.kwargs["env"]
-        assert {k: env[k] for k in ("GOTOOLCHAIN", "GOWORK", "GOFLAGS", "CGO_ENABLED", "GOPROXY")} == {
-            "GOTOOLCHAIN": "local", "GOWORK": "off", "GOFLAGS": "-mod=readonly", "CGO_ENABLED": "0", "GOPROXY": "off",
+        assert {k: env[k] for k in ("GOTOOLCHAIN", "GOWORK", "GOFLAGS", "CGO_ENABLED", "GOVCS")} == {
+            "GOTOOLCHAIN": "local", "GOWORK": "off", "GOFLAGS": "-mod=readonly", "CGO_ENABLED": "0", "GOVCS": "*:off",
         }
+
+    def _env_for_run(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, goproxy: str | None) -> dict[str, str]:
+        (tmp_path / "go.mod").write_text("module example.com/test\n\ngo 1.21\n")
+        go_file = tmp_path / "main.go"
+        go_file.write_text("package main\n")
+        if goproxy is None:
+            monkeypatch.delenv("GOPROXY", raising=False)
+        else:
+            monkeypatch.setenv("GOPROXY", goproxy)
+        with (
+            patch("ai_pr_review.analyzers.native.golangci_lint.shutil.which", return_value="/usr/bin/golangci-lint"),
+            patch(
+                "ai_pr_review.analyzers.native.golangci_lint.subprocess.run",
+                side_effect=_json_path_writer('{"Issues": []}'),
+            ) as mock_run,
+        ):
+            _run_golangci_lint(_make_cf([str(go_file)]), Path("/dev/null"))
+        return mock_run.call_args.kwargs["env"]
+
+    def test_missing_modules_come_from_the_public_proxy_not_a_vcs_host(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A dependency that is not cached is fetched through the module proxy.
+
+        The proxy value has no ",direct" and GOVCS is off, so go.mod cannot make Go
+        contact a version control host. The cache lives in the temp HOME.
+        """
+        env = self._env_for_run(tmp_path, monkeypatch, None)
+        assert env["GOPROXY"] == "https://proxy.golang.org"
+        assert "direct" not in env["GOPROXY"]
+        assert env["GOVCS"] == "*:off"
+        assert env["GOMODCACHE"].startswith(env["HOME"])
+        assert env["GOFLAGS"] == "-mod=readonly"
+
+    def test_operator_goproxy_is_used(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        env = self._env_for_run(tmp_path, monkeypatch, "https://goproxy.internal.example")
+        assert env["GOPROXY"] == "https://goproxy.internal.example"
+        # An operator mirror cannot reopen direct VCS fetches.
+        assert env["GOVCS"] == "*:off"
+
+    def test_operator_can_turn_downloads_off(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert self._env_for_run(tmp_path, monkeypatch, "off")["GOPROXY"] == "off"
+
+    def test_module_load_failure_is_skipped_with_a_hint(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        (tmp_path / "go.mod").write_text("module example.com/test\n\ngo 1.21\n")
+        go_file = tmp_path / "main.go"
+        go_file.write_text("package main\n")
+        failed = subprocess.CompletedProcess(
+            args=[], returncode=3, stdout="", stderr="go: example.com/x@v1: missing go.sum entry"
+        )
+        with (
+            caplog.at_level("WARNING"),
+            patch("ai_pr_review.analyzers.native.golangci_lint.shutil.which", return_value="/usr/bin/golangci-lint"),
+            patch("ai_pr_review.analyzers.native.golangci_lint.subprocess.run", return_value=failed),
+        ):
+            assert _run_golangci_lint(_make_cf([str(go_file)]), Path("/dev/null")) == []
+        assert "Go modules could not be loaded" in caplog.text
 
 
 class TestRunGolangciLintFindings:
