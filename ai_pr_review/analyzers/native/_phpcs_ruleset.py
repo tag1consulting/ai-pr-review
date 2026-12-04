@@ -29,9 +29,9 @@ _DOCTYPE_RE = re.compile(rb"<!\s*(DOCTYPE|ENTITY)", re.IGNORECASE)
 # That alone is not enough: phpcs resolves a ref that is not a sniff code with
 # `is_file()` and `is_dir()` against its working directory and then loads it as
 # a ruleset, so `Generic.evil.xml` or `Generic.evildir` could make phpcs load
-# PHP from the workspace. `_ref_ok` rejects those shapes, and phpcs also runs
-# from an empty directory (`_trusted_cwd`), so a ref cannot resolve to a
-# workspace path even if a shape gets through.
+# PHP from the workspace. `_ref_ok` rejects those shapes. phpcs also runs from an
+# empty directory (`_trusted_cwd`), so a ref cannot resolve to a workspace path
+# even if a shape gets through. `_ref_ok` never looks at the workspace.
 _REF_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_]+){0,3}$")
 _FILE_LIKE_SUFFIXES = frozenset({"xml", "php", "dist", "inc", "yml", "yaml", "json", "txt"})
 _PROP_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
@@ -61,14 +61,13 @@ class _RepoRuleset:
 
 
 def _ref_ok(ref: str) -> bool:
-    """Is *ref* a standard name or sniff code, and not a path in the workspace?"""
+    """Is *ref* a standard name or sniff code, and not a path-like name?"""
     if not _REF_RE.match(ref):
         return False
-    if ref.rsplit(".", 1)[-1].lower() in _FILE_LIKE_SUFFIXES and "." in ref:
-        return False
-    # A backstop for any shape the checks above miss. A name that exists as a
-    # file, directory or symlink in the workspace is never a sniff code.
-    return not (Path(ref).exists() or Path(ref).is_symlink())
+    # No check against the workspace: the PR tree must not decide which rules of the
+    # base ruleset are kept. phpcs runs from an empty directory, so a ref cannot
+    # resolve to a workspace path.
+    return not (ref.rsplit(".", 1)[-1].lower() in _FILE_LIKE_SUFFIXES and "." in ref)
 
 
 def _pattern_ok(pattern: str) -> bool:

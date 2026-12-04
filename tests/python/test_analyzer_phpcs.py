@@ -1161,9 +1161,9 @@ class TestRefsCannotReachTheWorkspace:
 
     @pytest.mark.parametrize(
         "ref",
-        ["Generic.evil.xml", "Generic.evil.php", "Generic.evildir", "PSR12.evildir", "Generic.evil.dist"],
+        ["Generic.evil.xml", "Generic.evil.php", "Generic.evil.dist"],
     )
-    def test_rule_ref_that_names_a_workspace_path_or_file_suffix_is_dropped(
+    def test_rule_ref_with_a_file_suffix_is_dropped(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref: str
     ) -> None:
         files = {
@@ -1178,8 +1178,8 @@ class TestRefsCannotReachTheWorkspace:
         assert ref not in run.xml
         assert 'ref="PSR12"' in run.xml
 
-    @pytest.mark.parametrize("name", ["Generic.evil.xml", "Generic.evildir", "Generic.evil.php"])
-    def test_exclude_name_that_names_a_workspace_path_is_dropped(
+    @pytest.mark.parametrize("name", ["Generic.evil.xml", "Generic.evil.php"])
+    def test_exclude_name_with_a_file_suffix_is_dropped(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
     ) -> None:
         files = {"Generic.evil.xml": self._EVIL, "Generic.evildir/ruleset.xml": self._EVIL, "a.php": _PHP}
@@ -1190,6 +1190,21 @@ class TestRefsCannotReachTheWorkspace:
         _, run = _run_in(tmp_path, monkeypatch, files, ["a.php"], ruleset=("phpcs.xml", ruleset))
         assert run.xml is not None
         assert name not in run.xml
+
+    @pytest.mark.parametrize("ref", ["Generic.evildir", "PSR12.evildir"])
+    def test_a_workspace_directory_does_not_decide_which_base_rules_are_kept(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref: str
+    ) -> None:
+        """The pull request tree must not drop a rule of the base ruleset (automated review of GHSA-8f3w).
+
+        A directory in the workspace with the same name as a ref used to remove that rule.
+        phpcs runs from an empty directory (next test), so the name cannot resolve there.
+        """
+        files = {f"{ref}/ruleset.xml": self._EVIL, "a.php": _PHP}
+        ruleset = f'<ruleset name="x"><rule ref="{ref}"/><rule ref="PSR12"/></ruleset>'
+        _, run = _run_in(tmp_path, monkeypatch, files, ["a.php"], ruleset=("phpcs.xml", ruleset))
+        assert run.xml is not None
+        assert ref in run.xml
 
     def test_phpcs_runs_from_an_empty_directory_with_absolute_paths(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1272,3 +1287,24 @@ def test_the_base_ruleset_is_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     _, run = _run_in(repo, monkeypatch, {"a.php": _PHP}, ["a.php"])
     # The base ruleset puts a.php out of scope, so phpcs does not run.
     assert not run.main_args
+
+
+# --- automated review of GHSA-8f3w: a PR file must not decide which base rules are kept ----------------
+
+
+@pytest.mark.parametrize("ref", ["PSR12", "Generic.Files.LineLength", "Drupal"])
+def test_a_workspace_file_named_like_a_standard_does_not_drop_the_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref: str
+) -> None:
+    from ai_pr_review.analyzers.native._phpcs_ruleset import _ref_ok
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ref).write_text("a file in the pull request tree\n")
+    assert _ref_ok(ref) is True
+
+
+@pytest.mark.parametrize("ref", ["../x", "/etc/passwd", "Generic.evil.xml", "a/b", "", "PSR12 ", "Generic..x"])
+def test_path_like_refs_are_still_rejected(ref: str) -> None:
+    from ai_pr_review.analyzers.native._phpcs_ruleset import _ref_ok
+
+    assert _ref_ok(ref) is False
