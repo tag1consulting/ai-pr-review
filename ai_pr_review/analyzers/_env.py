@@ -6,8 +6,10 @@ attacker's tree. ``tool_env`` builds the environment from nothing: only the
 names in the allowlist below reach a launch.
 
 Always set: ``PATH``, a ``HOME`` that is one fresh temp directory per run (not
-per launch), ``LC_ALL=C.UTF-8``, ``PYTHONSAFEPATH=1``, and the per-tool extras
-the caller names. On a run that is not a fork run, the proxy and certificate
+per launch), ``LC_ALL=C.UTF-8``, ``PYTHONSAFEPATH=1``, ``PYTHONUSERBASE`` (the
+engine's own user base, so a tool installed with ``pip install --user`` stays
+importable under the temp ``HOME``), and the per-tool extras the caller names.
+On a run that is not a fork run, the proxy and certificate
 variables (``_NETWORK_NAMES``) and the names in ``AI_ANALYZER_ENV_PASSTHROUGH``
 also pass. A fork run gets neither. A proxy value that holds credentials is
 dropped, with a warning that names the variable and never shows the value.
@@ -20,10 +22,12 @@ The passthrough list lives in module state, set once per run by
 from __future__ import annotations
 
 import atexit
+import contextlib
 import logging
 import os
 import re
 import shutil
+import site
 import tempfile
 import threading
 from collections.abc import Iterable, Mapping
@@ -140,6 +144,11 @@ def tool_env(
         "LC_ALL": "C.UTF-8",
         "PYTHONSAFEPATH": "1",
     }
+    # Python derives its user site from HOME. With the temp HOME, a tool installed by
+    # `pip install --user` (semgrep in the direct action) would stop importing. The value
+    # is a path and not a secret. It comes from the engine process, never from the repo.
+    with contextlib.suppress(Exception):  # a missing user base must not stop the launch
+        env["PYTHONUSERBASE"] = site.getuserbase()
     allow = _allow_passthrough if allow_passthrough is None else allow_passthrough
     names = _passthrough if passthrough is None else tuple(passthrough)
     if allow:

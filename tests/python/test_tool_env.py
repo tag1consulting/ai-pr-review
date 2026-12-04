@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import site
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -70,9 +71,26 @@ def test_tool_env_allowlist_only(secrets: dict[str, str], monkeypatch: pytest.Mo
     for name in _env._NETWORK_NAMES:
         monkeypatch.delenv(name, raising=False)
     env = tool_env()
-    assert set(env) == {"PATH", "HOME", "LC_ALL", "PYTHONSAFEPATH"}
+    assert set(env) == {"PATH", "HOME", "LC_ALL", "PYTHONSAFEPATH", "PYTHONUSERBASE"}
     assert env["LC_ALL"] == "C.UTF-8"
     assert env["PYTHONSAFEPATH"] == "1"
+
+
+def test_user_base_is_the_engine_user_base_not_the_temp_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A `pip install --user` tool must stay importable under the temp HOME (semgrep, direct action)."""
+    monkeypatch.delenv("PYTHONUSERBASE", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(site, "USER_BASE", None)  # getuserbase() caches its first answer
+    env = tool_env()
+    assert env["HOME"] != str(tmp_path)
+    assert env["PYTHONUSERBASE"] == str(tmp_path / ".local")
+    assert tool_env(extra={"PYTHONUSERBASE": "/x"})["PYTHONUSERBASE"] == "/x"
+
+
+def test_user_base_honors_an_operator_set_user_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHONUSERBASE", "/opt/pyuser")
+    monkeypatch.setattr(site, "USER_BASE", None)
+    assert tool_env()["PYTHONUSERBASE"] == "/opt/pyuser"
 
 
 def test_home_is_one_directory_per_run() -> None:

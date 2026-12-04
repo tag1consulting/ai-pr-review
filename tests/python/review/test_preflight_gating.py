@@ -94,3 +94,25 @@ class TestPreflightAgentMaxTokens:
     # test_per_agent_max_tokens_override_applied (and the issue-linker
     # equivalents in tests/python/test_issue_linker.py), which drive the
     # real functions end-to-end rather than re-deriving the value here.
+
+
+class TestForkRunRunsNeitherModelSummaryAgent:
+    """F24: `write_step_summary` no longer sanitizes the summary text a second time.
+
+    That is safe on a fork run only because neither agent that writes model text into the
+    summary (pr-summarizer, issue-linker) runs there. Their input is fork-controlled, so a
+    change that lets either agent run on a fork run must fail here and bring the sanitizer back.
+    """
+
+    @pytest.mark.parametrize("is_incremental", [True, False])
+    def test_summarizer_is_off(self, is_incremental: bool) -> None:
+        assert should_run_summarizer(
+            is_incremental=is_incremental, agents=(), exclude_agents=(), fork_run=True
+        ) is False
+
+    @pytest.mark.parametrize("vcs_provider", ["github", "gitlab", "bitbucket"])
+    def test_issue_linker_is_off(self, vcs_provider: str) -> None:
+        assert should_run_issue_linker(
+            is_incremental=False, review_mode="full", vcs_provider=vcs_provider,
+            agents=(), exclude_agents=(), fork_run=True,
+        ) is False
