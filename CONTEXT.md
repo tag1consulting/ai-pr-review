@@ -49,7 +49,7 @@ A pull request whose head repository is not the base repository, opened by an au
 _Avoid_: using "fork" alone when the prompt fork of ADR 0004 could also apply. Say "fork PR" or "prompt fork".
 
 **Trusted author**:
-A PR author whose `author_association` is in `AI_FORK_TRUSTED_ASSOCIATIONS`. The default is OWNER and COLLABORATOR. MEMBER is not in the default list. A trusted author skips the fork profile and gets the normal pipeline plus the per-run cap. Trusted authors do not count against the daily cap.
+A PR author whose `author_association` is in `AI_FORK_TRUSTED_ASSOCIATIONS`. The default is OWNER and COLLABORATOR. MEMBER is not in the default list. `AI_FORK_TRUST_NOBODY=true` trusts no author. A trusted author skips the fork profile and gets the normal pipeline plus the per-run cap. Trusted authors do not count against the daily cap.
 _Avoid_: treating "trusted" as "from the same repository". A trusted author can open a fork PR.
 
 **Fork profile**:

@@ -259,6 +259,7 @@ def test_help_text_lists_every_command_alias() -> None:
 _FORK_SETTINGS = {
     "AI_FORK_POLICY",
     "AI_FORK_TRUSTED_ASSOCIATIONS",
+    "AI_FORK_TRUST_NOBODY",
     "AI_FORK_MAX_COST_USD",
     "AI_FORK_DAILY_MAX_COST_USD",
     "AI_FORK_DAILY_RESERVED_SHARE",

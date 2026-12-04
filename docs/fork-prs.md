@@ -30,7 +30,7 @@ The default is `block` until a live end-to-end test of fork reviews passes. To r
 
 ## Who is trusted
 
-`AI_FORK_TRUSTED_ASSOCIATIONS` is a comma-separated list of `author_association` values. The default is `OWNER,COLLABORATOR`. `MEMBER` is not in the default list. An empty value trusts nobody.
+`AI_FORK_TRUSTED_ASSOCIATIONS` is a comma-separated list of `author_association` values. The default is `OWNER,COLLABORATOR`. `MEMBER` is not in the default list. To trust nobody, set `AI_FORK_TRUST_NOBODY=true`. It overrides the list. Do not use a value such as `NONE` in the list for this, because `NONE` is a real `author_association` value that GitHub gives to authors with no tie to the repository, so it would trust them. An empty list also does not work in a workflow that forwards a repository variable, because the workflow cannot tell an empty variable from an unset one and uses the default.
 
 A fork pull request by a trusted author gets the normal pipeline. It keeps the per-run cost ceiling and the workspace commit check. It does not get the fork profile, the PR cap, the author cap or the daily cap, and it does not count against the daily cap. The list applies to the `auto` policy only. The `label` and `block` policies treat every fork author the same.
 
@@ -100,7 +100,7 @@ A fork pull request by a non-trusted author has four caps. A run that would pass
 
 **Resume.** A maintainer comments `/ai-pr-review rescan` on a paused pull request. The engine counts each rescan comment from an owner, member or collaborator once. One rescan adds one run and `AI_FORK_MAX_COST_USD` to the cap of that pull request. It does not reset the count, and it does not change the author cap or the daily cap. Each further run after a pause needs another rescan.
 
-A rescan runs through the `slash-commands.yml` workflow. That workflow does not read the environment of your review job. It forwards all six fork settings from the repository variables of the calling repository: `AI_FORK_POLICY`, `AI_FORK_TRUSTED_ASSOCIATIONS`, `AI_FORK_MAX_COST_USD`, `AI_FORK_DAILY_MAX_COST_USD`, `AI_FORK_DAILY_RESERVED_SHARE` and `AI_FAIL_ON_FORK_GATE`. If you change a setting, set it as a repository variable too, or the rescan applies the default. Only an owner, member or collaborator can start a rescan.
+A rescan runs through the `slash-commands.yml` workflow. That workflow does not read the environment of your review job. It forwards all seven fork settings from the repository variables of the calling repository: `AI_FORK_POLICY`, `AI_FORK_TRUSTED_ASSOCIATIONS`, `AI_FORK_TRUST_NOBODY`, `AI_FORK_MAX_COST_USD`, `AI_FORK_DAILY_MAX_COST_USD`, `AI_FORK_DAILY_RESERVED_SHARE` and `AI_FAIL_ON_FORK_GATE`. If you change a setting, set it as a repository variable too, or the rescan applies the default. Only an owner, member or collaborator can start a rescan.
 
 ## The spend issue
 

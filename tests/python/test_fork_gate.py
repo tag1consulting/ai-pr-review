@@ -623,6 +623,44 @@ def test_the_policy_and_trusted_list_come_from_the_environment(monkeypatch: pyte
     assert ReviewConfig.from_env().fork_trusted_associations == ()
 
 
+@pytest.mark.parametrize("raw", [None, "", "OWNER,COLLABORATOR", "none"])
+def test_trust_nobody_gives_an_empty_list_whatever_the_list_says(
+    monkeypatch: pytest.MonkeyPatch, raw: str | None
+) -> None:
+    monkeypatch.setenv("AI_FORK_TRUST_NOBODY", "true")
+    if raw is None:
+        monkeypatch.delenv("AI_FORK_TRUSTED_ASSOCIATIONS", raising=False)
+    else:
+        monkeypatch.setenv("AI_FORK_TRUSTED_ASSOCIATIONS", raw)
+    assert ReviewConfig.from_env().fork_trusted_associations == ()
+
+
+@pytest.mark.parametrize("flag", ["", "false", "0", "no"])
+def test_trust_nobody_off_leaves_the_list_alone(monkeypatch: pytest.MonkeyPatch, flag: str) -> None:
+    monkeypatch.setenv("AI_FORK_TRUST_NOBODY", flag)
+    monkeypatch.delenv("AI_FORK_TRUSTED_ASSOCIATIONS", raising=False)
+    assert ReviewConfig.from_env().fork_trusted_associations == ("OWNER", "COLLABORATOR")
+
+
+def test_trust_nobody_with_a_list_warns_and_an_author_is_not_trusted(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("AI_FORK_TRUST_NOBODY", "true")
+    monkeypatch.setenv("AI_FORK_TRUSTED_ASSOCIATIONS", "OWNER")
+    trusted = ReviewConfig.from_env().fork_trusted_associations
+    assert "AI_FORK_TRUST_NOBODY=true overrides AI_FORK_TRUSTED_ASSOCIATIONS" in capsys.readouterr().err
+    from ai_pr_review.review.fork_gate import is_trusted
+
+    assert not is_trusted("OWNER", trusted)
+    assert not is_trusted("NONE", trusted)  # a real GitHub value, and no sentinel for "nobody"
+
+
+def test_trust_nobody_is_a_known_setting(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from ai_pr_review.config import _KNOWN_AI_VARS
+
+    assert "AI_FORK_TRUST_NOBODY" in _KNOWN_AI_VARS
+
+
 @pytest.mark.parametrize("bad", ["approve", "x", "AUTO!"])
 def test_an_unknown_policy_falls_back_to_label_not_auto_with_a_warning(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], bad: str,

@@ -163,9 +163,10 @@ jobs:
           FORCE_FULL_DIFF: ${{ contains(github.event.pull_request.labels.*.name, 'ai-review-rescan') }}
           # Fork pull request settings (docs/fork-prs.md). An unset variable is an empty string,
           # which gives the engine default (the block policy). An empty trusted list would trust
-          # nobody, so it needs the fallback.
+          # nobody, so it needs the fallback. To trust nobody, set AI_FORK_TRUST_NOBODY=true.
           AI_FORK_POLICY: ${{ vars.AI_FORK_POLICY }}
           AI_FORK_TRUSTED_ASSOCIATIONS: ${{ vars.AI_FORK_TRUSTED_ASSOCIATIONS || 'OWNER,COLLABORATOR' }}
+          AI_FORK_TRUST_NOBODY: ${{ vars.AI_FORK_TRUST_NOBODY }}
           AI_FORK_MAX_COST_USD: ${{ vars.AI_FORK_MAX_COST_USD }}
           AI_FORK_DAILY_MAX_COST_USD: ${{ vars.AI_FORK_DAILY_MAX_COST_USD }}
           AI_FORK_DAILY_RESERVED_SHARE: ${{ vars.AI_FORK_DAILY_RESERVED_SHARE }}

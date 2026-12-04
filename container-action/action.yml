@@ -696,6 +696,7 @@ runs:
           -e AI_FORK_DAILY_RESERVED_SHARE \
           -e AI_FORK_POLICY \
           -e AI_FORK_TRUSTED_ASSOCIATIONS \
+          -e AI_FORK_TRUST_NOBODY \
           -e AI_FAIL_ON_FORK_GATE \
           -e GITHUB_EVENT_NAME \
           -e LLM_PROMPT_CACHING \

@@ -17,7 +17,7 @@ from ai_pr_review.fork_policy import (
     DEFAULT_FORK_POLICY,
     FORK_POLICIES,
     SAFEST_FORK_POLICY,
-    parse_trusted_associations,
+    resolve_trusted_associations,
 )
 
 
@@ -108,6 +108,7 @@ _KNOWN_AI_VARS: frozenset[str] = frozenset(
         "AI_FORK_DAILY_RESERVED_SHARE",
         "AI_FORK_POLICY",
         "AI_FORK_TRUSTED_ASSOCIATIONS",
+        "AI_FORK_TRUST_NOBODY",
         "AI_FAIL_ON_FORK_GATE",
         "AI_FAIL_ON_COST_CEILING",
         "AI_COST_CEILING_UNPRICED",
@@ -1071,7 +1072,8 @@ class ReviewConfig(BaseModel):
             fork_daily_reserved_share=_float("AI_FORK_DAILY_RESERVED_SHARE", 0.7),
             # An unset or empty value (a workflow that forwards an unset variable) gets the default.
             fork_policy=os.environ.get("AI_FORK_POLICY", "").strip() or DEFAULT_FORK_POLICY,
-            fork_trusted_associations=parse_trusted_associations(os.environ.get("AI_FORK_TRUSTED_ASSOCIATIONS")),
+            fork_trusted_associations=resolve_trusted_associations(
+                os.environ.get("AI_FORK_TRUSTED_ASSOCIATIONS"), _bool("AI_FORK_TRUST_NOBODY")),
             fail_on_fork_gate=_bool("AI_FAIL_ON_FORK_GATE"),
             event_name=os.environ.get("GITHUB_EVENT_NAME", "").strip(),
             fail_on_cost_ceiling=_bool("AI_FAIL_ON_COST_CEILING"),
