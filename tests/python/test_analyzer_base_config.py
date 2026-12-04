@@ -66,3 +66,15 @@ def test_materialize_writes_outside_the_workspace(tmp_path: Path, monkeypatch: p
     path = _base_config.materialize("t", "c.yml", "data\n")
     assert path.read_text() == "data\n"
     assert not path.resolve().is_relative_to(tmp_path.resolve())
+
+
+def test_a_missing_base_ref_warns_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    repo = make_repo(tmp_path, {"cfg.yml": "x\n"})
+    monkeypatch.chdir(repo)
+    _base_config.configure_base_ref("no-such-branch")
+    with caplog.at_level("WARNING"):
+        assert _base_config.read_base_file("cfg.yml") is None
+        assert _base_config.read_base_file("other.yml") is None
+    assert caplog.text.count("could not list") == 1

@@ -80,10 +80,10 @@ _ANALYZERS: list[AnalyzerSpec] = [
 # Public canonical set — used by config validation for the analyzers allowlist/denylist inputs.
 ANALYZER_NAMES: frozenset[str] = frozenset(spec.name for spec in _ANALYZERS)
 
-# Story 17-9: on a fork run only analyzers with a trusted or isolated config run. The skipped
-# analyzers read a config from the pull request tree (or run its rules). Restoring one is a
-# follow-up that gives it a trusted config. ruff runs with --isolated and trufflehog runs without
-# repo config (both check ``_env.fork_isolated()``). A new analyzer must be put in one set.
+# Story 17-9: on a fork run these analyzers are skipped. Since GHSA-8f3w-g3p7-w3vj every analyzer
+# reads its config from the base ref only (``native/_base_config.py``), on every run. The skip stays
+# as defense in depth, because these tools parse and lint the fork's code. A new analyzer must be
+# put in one set.
 FORK_SKIPPED_ANALYZERS: frozenset[str] = frozenset(
     {"eslint", "golangci-lint", "semgrep", "shellcheck", "hadolint", "kube-linter"}
 )

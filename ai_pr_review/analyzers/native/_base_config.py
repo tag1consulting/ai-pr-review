@@ -37,13 +37,15 @@ _FILE_MODES = frozenset({"100644", "100755"})
 _lock = threading.Lock()
 _base_ref = ""
 _run_dir: str | None = None
+_warned_ls_tree = False
 
 
 def configure_base_ref(ref: str) -> None:
     """Set the run-wide base ref. Call once, before any analyzer launch."""
-    global _base_ref
+    global _base_ref, _warned_ls_tree
     with _lock:
         _base_ref = ref or ""
+        _warned_ls_tree = False
 
 
 def base_ref() -> str:
@@ -80,10 +82,14 @@ def _ls_tree(directory: str) -> dict[str, str]:
         logger.warning("[ai-pr-review] WARNING: could not list %s at the base ref: %s", target, exc)
         return {}
     if proc.returncode != 0:
-        logger.warning(
-            "[ai-pr-review] WARNING: could not list %s at the base ref (git exited %d).",
-            target, proc.returncode,
-        )
+        global _warned_ls_tree
+        if not _warned_ls_tree:  # one line per run, not one per config file name
+            _warned_ls_tree = True
+            logger.warning(
+                "[ai-pr-review] WARNING: could not list %s at the base ref (git exited %d); "
+                "analyzers use their default config.",
+                treeish, proc.returncode,
+            )
         return {}
     entries: dict[str, str] = {}
     for line in proc.stdout.split("\0"):
