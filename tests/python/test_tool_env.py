@@ -116,6 +116,14 @@ def test_home_is_one_directory_per_run() -> None:
     assert Path(tool_env()["HOME"]).is_dir()
 
 
+def test_git_env_reads_no_user_or_system_config() -> None:
+    env = git_env()
+    assert set(env) - set(tool_env()) == {"GIT_TERMINAL_PROMPT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"}
+    assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert env["GIT_TERMINAL_PROMPT"] == "0"
+
+
 def test_extra_reaches_env() -> None:
     assert tool_env(extra={"TFLINT_PLUGIN_DIR": "/x"})["TFLINT_PLUGIN_DIR"] == "/x"
 
