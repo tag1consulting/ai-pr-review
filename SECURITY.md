@@ -76,7 +76,7 @@ These limits remain:
 - **`COLLABORATOR` can include low-privilege accounts.** Check who has that association, or remove it from `AI_FORK_TRUSTED_ASSOCIATIONS`.
 - **A persisted checkout credential pauses a fork run.** The `actions/checkout` step must set `persist-credentials: false`. The credential check does not cover `core.sshCommand`, `core.askPass`, `http.cookieFile`, `http.proxy` with a user name or `config.worktree`.
 - **Forks get fewer analyzers.** eslint, golangci-lint, semgrep, shellcheck, hadolint and kube-linter do not run on a fork until each one has a trusted configuration.
-- **dep-exists and docs-drift-check read files from the fork tree.** A fork can silence findings about unknown packages for its own pull request and can hide references to a deleted file. ruff and trufflehog still honor inline suppressions, and trufflehog follows symlinks in changed files.
+- **dep-exists and docs-drift-check read files from the fork tree.** A fork can silence findings about unknown packages for its own pull request and can hide references to a deleted file. ruff and trufflehog still honor inline suppressions.
 - **The engine reads SARIF files from the fork tree** (`AI_SARIF_PATHS`). `AI_POLICY_SOURCE=workspace` also reads `policy.yml` from the fork tree.
 - **The gate applies to GitHub only.** GitLab and Bitbucket runs are not gated.
 - **Other workflow steps are not covered.** Every other step in your workflow runs on every fork push. Keep them free of secrets.
