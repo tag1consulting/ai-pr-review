@@ -674,6 +674,97 @@ def test_an_unknown_policy_falls_back_to_label_not_auto_with_a_warning(
     assert not decide("pull_request_target", SHA_A, _author("CONTRIBUTOR"), key_present=True, policy=bad).allowed
 
 
+# AI_FORK_TRUST_NOBODY parsing. An unknown value must trust nobody (fail closed).
+
+
+@pytest.fixture
+def _fresh_trust_nobody_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ai_pr_review.fork_policy as fork_policy
+
+    monkeypatch.setattr(fork_policy, "_TRUST_NOBODY_WARNED", set())
+
+
+_TRUE_SPELLINGS = ["true", "1", "yes", "on", "y", "t", "enabled"]
+_FALSE_SPELLINGS = ["false", "0", "no", "off", "n", "f", "disabled"]
+
+
+def _spellings(words: list[str]) -> list[str]:
+    return [v for w in words for v in (w, w.upper(), w.capitalize(), f"  {w} \t")]
+
+
+@pytest.mark.usefixtures("_fresh_trust_nobody_warnings")
+@pytest.mark.parametrize("raw", _spellings(_TRUE_SPELLINGS))
+def test_parse_trust_nobody_true_spellings(raw: str, capsys: pytest.CaptureFixture[str]) -> None:
+    from ai_pr_review.fork_policy import parse_trust_nobody
+
+    assert parse_trust_nobody(raw) is True
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.usefixtures("_fresh_trust_nobody_warnings")
+@pytest.mark.parametrize("raw", [None, "", "   ", "\t\n", *_spellings(_FALSE_SPELLINGS)])
+def test_parse_trust_nobody_false_spellings_and_empty(raw: str | None, capsys: pytest.CaptureFixture[str]) -> None:
+    from ai_pr_review.fork_policy import parse_trust_nobody
+
+    assert parse_trust_nobody(raw) is False
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.usefixtures("_fresh_trust_nobody_warnings")
+@pytest.mark.parametrize("raw", ["maybe", "2", "tru", "nope", "yes please"])
+def test_parse_trust_nobody_unknown_value_trusts_nobody_and_warns_once(
+    raw: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ai_pr_review.fork_policy import parse_trust_nobody
+
+    assert parse_trust_nobody(raw) is True
+    err = capsys.readouterr().err
+    assert err.count("WARNING") == 1
+    assert "AI_FORK_TRUST_NOBODY" in err and raw in err
+    assert parse_trust_nobody(raw) is True
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.usefixtures("_fresh_trust_nobody_warnings")
+def test_parse_trust_nobody_hostile_value_is_truncated_and_has_no_control_characters(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ai_pr_review.fork_policy import parse_trust_nobody
+
+    raw = "evil\n::set-output name=x::y\x1b[31m" + "A" * 500
+    assert parse_trust_nobody(raw) is True
+    err = capsys.readouterr().err
+    assert err.count("WARNING") == 1 and err.count("\n") == 1 and err.endswith("\n")
+    assert "\x1b" not in err and "\r" not in err
+    assert "A" * 41 not in err
+    assert "evil" in err
+
+
+@pytest.mark.usefixtures("_fresh_trust_nobody_warnings")
+@pytest.mark.parametrize("raw", ["on", "Enabled", " y ", "maybe", "\x1bgarbage\n"])
+def test_an_unrecognized_or_alternate_trust_nobody_value_trusts_nobody_end_to_end(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    monkeypatch.setenv("AI_FORK_POLICY", "auto")
+    monkeypatch.setenv("AI_FORK_TRUST_NOBODY", raw)
+    monkeypatch.delenv("AI_FORK_TRUSTED_ASSOCIATIONS", raising=False)
+    cfg = ReviewConfig.from_env()
+    assert cfg.fork_trusted_associations == ()
+    decision = decide("pull_request_target", SHA_A, _author("OWNER"), key_present=True, policy=cfg.fork_policy,
+                      trusted=cfg.fork_trusted_associations)
+    assert decision.mode == "fork"
+
+
+@pytest.mark.usefixtures("_fresh_trust_nobody_warnings")
+@pytest.mark.parametrize("raw", ["off", "Disabled", " n "])
+def test_an_alternate_false_trust_nobody_value_keeps_the_default_list(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    monkeypatch.setenv("AI_FORK_TRUST_NOBODY", raw)
+    monkeypatch.delenv("AI_FORK_TRUSTED_ASSOCIATIONS", raising=False)
+    assert ReviewConfig.from_env().fork_trusted_associations == ("OWNER", "COLLABORATOR")
+
+
 # GitHub facts
 
 
