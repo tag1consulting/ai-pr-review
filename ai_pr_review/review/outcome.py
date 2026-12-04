@@ -62,7 +62,8 @@ class ReviewOutcome:
     event: ReviewEvent
     may_approve: bool
     """The classifier's severity verdict: True iff findings/failed-agents
-    alone would have earned an APPROVE. This is independent of any
+    alone would have earned an APPROVE, and no earlier High or Critical
+    finding is still open (``prior_blockers``). This is independent of any
     ``approval_ceiling`` (#858) applied afterward by ``cap_review_outcome``
     -- capping changes *event* only, never *may_approve*, so
     ``AI_FAIL_ON_FINDINGS`` (which reads ``may_approve``, not ``event``)
@@ -81,6 +82,8 @@ def classify_review_outcome(
     findings: Sequence[_FindingLike],
     failed_agents: Sequence[str],
     mode: ReviewMode,
+    *,
+    prior_blockers: Sequence[str] | None = (),
 ) -> ReviewOutcome:
     """Classify a review outcome from findings and failed-agent tracking.
 
@@ -96,6 +99,11 @@ def classify_review_outcome(
         mode: Review mode (currently logging-only; reserved for future policy
             like quick-mode approval thresholds). Must be one of the ReviewMode
             literal values; passing another string raises ValueError.
+        prior_blockers: Labels (such as ``"F3"``) of earlier High or Critical
+            findings that are still open on the PR (GHSA-r6qw-75pj-xmjm).
+            ``None`` means the earlier state could not be read. A non-empty
+            sequence or ``None`` turns an APPROVE into COMMENT and sets
+            ``may_approve=False``, so ``AI_FAIL_ON_FINDINGS`` also fails.
     """
     if mode not in _VALID_MODES:
         raise ValueError(
@@ -103,6 +111,7 @@ def classify_review_outcome(
         )
     finding_total = len(findings)
     any_failed = len(failed_agents) > 0
+    prior_blocked = prior_blockers is None or len(prior_blockers) > 0
 
     if finding_total == 0:
         if any_failed:
@@ -115,8 +124,8 @@ def classify_review_outcome(
             )
         return ReviewOutcome(
             risk="None",
-            event="APPROVE",
-            may_approve=True,
+            event="COMMENT" if prior_blocked else "APPROVE",
+            may_approve=not prior_blocked,
             incomplete=False,
             finding_total=0,
         )
@@ -134,7 +143,7 @@ def classify_review_outcome(
         risk = "Low"
         event = "APPROVE"
 
-    if any_failed and event == "APPROVE":
+    if (any_failed or prior_blocked) and event == "APPROVE":
         event = "COMMENT"
 
     may_approve = event == "APPROVE"

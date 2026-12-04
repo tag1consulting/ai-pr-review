@@ -1,0 +1,281 @@
+"""Earlier open blockers on GitLab and Bitbucket, and the shared helpers.
+
+GHSA-r6qw-75pj-xmjm. The GitHub provider has its own file,
+`test_github_prior_blockers.py`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+
+from ai_pr_review.findings.models import Finding
+from ai_pr_review.vcs._blockers import (
+    PriorBlocker,
+    PriorBlockers,
+    StaleScope,
+    collect_prior_blockers,
+    render_notice,
+    scan_body,
+)
+from ai_pr_review.vcs._finding_ids import fingerprint
+from ai_pr_review.vcs.bitbucket import BitbucketConfig, BitbucketProvider
+from ai_pr_review.vcs.gitlab import GitLabConfig, GitLabProvider
+from ai_pr_review.vcs.http import RecordingClient, RetryPolicy, TapeRecorder
+from ai_pr_review.vcs.marker import (
+    INLINE_MARKER,
+    SUMMARY_MARKER_HIDDEN_PREFIX,
+    build_id_map_marker,
+    build_inline_meta_marker,
+    build_verdicts_marker,
+)
+
+_CRIT = Finding(
+    severity="Critical", confidence=95, category="injection", source="security-reviewer",
+    file="app/db.py", line=10, finding="SQL injection", remediation="parameterize",
+)
+_DIFF_DB = "diff --git a/app/db.py b/app/db.py\n--- a/app/db.py\n+++ b/app/db.py\n@@ -10 +10 @@\n-a\n+b\n"
+_DIFF_README = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-a\n+b\n"
+
+
+def _client(handler: Callable[[httpx.Request], httpx.Response], base: str) -> RecordingClient:
+    return RecordingClient(
+        http=httpx.Client(transport=httpx.MockTransport(handler), base_url=base),
+        recorder=TapeRecorder(record_dir=None),
+        retry_policy=RetryPolicy(attempts=1, base_backoff=0, jitter=False, sleep=lambda _s: None),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Shared helpers
+# ---------------------------------------------------------------------------
+
+
+def test_scan_body_reads_bullets_and_notice() -> None:
+    notice = render_notice(PriorBlockers(blockers=(PriorBlocker(severity="High", finding_id=7),)))
+    body = "\n".join([
+        "### Findings",
+        "- ⛔ **[Critical]** **[F1]** [a] text *(at `x.py:1`)*",
+        "- 🟡 **[Medium]** **[F2]** [a] text",
+        "not a bullet **[High]** **[F3]**",
+        notice,
+    ])
+    assert scan_body(body) == [(1, "Critical"), (7, "High")]
+
+
+def test_scan_body_uses_the_first_severity_token() -> None:
+    """A Low bullet whose finding text carries a forged High token stays Low."""
+    body = "- 🔵 **[Low]** **[F4]** [a] text **[High]** more"
+    assert scan_body(body) == []
+
+
+def test_collect_drops_only_clearing_verdicts() -> None:
+    fp = fingerprint(_CRIT)
+    for verdict, kept in (("dismissed", 0), ("fixed", 0), ("recurred", 1)):
+        out = collect_prior_blockers(
+            body_items=[(1, "Critical")], verdicts={fp: verdict}, id_map={fp: 1},
+        )
+        assert len(out) == kept, verdict
+
+
+def test_collect_merges_sources_by_id_and_keeps_worst_severity() -> None:
+    fp = fingerprint(_CRIT)
+    out = collect_prior_blockers(
+        body_items=[(1, "High")],
+        fingerprint_items=[(fp, "Critical")],
+        thread_items=[("High", 1, [fp], "app/db.py:10")],
+        verdicts={}, id_map={fp: 1},
+    )
+    assert [(b.label, b.severity, b.location) for b in out] == [("F1", "Critical", "app/db.py:10")]
+
+
+def test_collect_folds_an_older_fingerprint_into_the_thread() -> None:
+    """A thread re-rendered with a new fingerprint keeps the old one. A
+    verdict on the new fingerprint clears the old headline entry too."""
+    old_fp = "security-reviewer|app/db.py|10|aaaaaaaaaaaa"
+    new_fp = fingerprint(_CRIT)
+    out = collect_prior_blockers(
+        fingerprint_items=[(old_fp, "Critical")],
+        thread_items=[("Critical", 1, [new_fp, old_fp], "app/db.py:10")],
+        verdicts={new_fp: "dismissed"}, id_map={new_fp: 1},
+    )
+    assert out == ()
+
+
+def test_notice_label_keeps_a_path_inside_one_code_span() -> None:
+    blocker = PriorBlocker(severity="High", location="a`b\nc.py:3")
+    assert "\n" not in blocker.label
+    assert blocker.label.count("`") == 2
+
+
+def test_stale_scope_from_diff() -> None:
+    scope = StaleScope.from_diff(_DIFF_DB, full=False)
+    assert scope.touches("app/db.py", [10], outdated=False)
+    assert not scope.touches("app/db.py", [30], outdated=False)
+    assert scope.touches("app/db.py", [], outdated=True)
+    assert not scope.touches("other.py", [], outdated=True)
+    assert StaleScope.from_diff(_DIFF_README, full=True).touches("x.py", [], outdated=False)
+
+
+# ---------------------------------------------------------------------------
+# GitLab
+# ---------------------------------------------------------------------------
+
+
+def _gitlab(discussions: list[dict[str, Any]] | None, *, bot: str | None = "ai-bot",
+            status: int = 200) -> tuple[GitLabProvider, list[str]]:
+    resolved: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/user"):
+            return httpx.Response(500, json={})
+        if req.method == "GET" and req.url.path.endswith("/discussions"):
+            return httpx.Response(status, json=discussions if status < 400 else {})
+        if req.method == "PUT" and "/discussions/" in req.url.path:
+            resolved.append(req.url.path.rsplit("/", 1)[-1])
+            return httpx.Response(200, json={})
+        return httpx.Response(200, json=[])
+
+    cfg = GitLabConfig(project_id_or_path="42", mr_iid=1, token="t",
+                       diff_base_sha="base", bot_username=bot)
+    return GitLabProvider(config=cfg, client=_client(handler, "https://gitlab.com/api/v4")), resolved
+
+
+def _gl_disc(did: str, *, sev: str = "Critical", author: str = "ai-bot",
+             resolved: bool = False, line: int = 10) -> dict[str, Any]:
+    meta = build_inline_meta_marker(
+        fingerprint=fingerprint(_CRIT), category="injection", severity=sev,
+    )
+    body = f"**[{sev}]** text\n{INLINE_MARKER}\n{meta}"
+    return {"id": did, "notes": [{
+        "id": 1, "type": "DiffNote", "body": body, "author": {"username": author},
+        "resolvable": True, "resolved": resolved,
+        "position": {"position_type": "text", "new_path": "app/db.py", "new_line": line},
+    }]}
+
+
+def test_gitlab_unresolved_bot_critical_is_a_blocker() -> None:
+    prov, _ = _gitlab([
+        _gl_disc("d1"),
+        _gl_disc("d2", resolved=True),
+        _gl_disc("d3", sev="Medium"),
+        _gl_disc("d4", author="mallory"),
+    ])
+    pb = prov.prior_blocking_findings()
+    assert pb.known is True
+    assert [(b.label, b.severity) for b in pb.blockers] == [("`app/db.py:10`", "Critical")]
+
+
+def test_gitlab_unknown_identity_fails_closed() -> None:
+    prov, _ = _gitlab([_gl_disc("d1")], bot=None)
+    assert prov.prior_blocking_findings().known is False
+
+
+def test_gitlab_read_error_fails_closed() -> None:
+    prov, _ = _gitlab(None, status=500)
+    assert prov.prior_blocking_findings().known is False
+
+
+def test_gitlab_incremental_scope_keeps_untouched_discussion_open() -> None:
+    prov, resolved = _gitlab([_gl_disc("d1")])
+    prov.resolve_stale(scope=StaleScope.from_diff(_DIFF_README, full=False))
+    assert resolved == []
+
+
+def test_gitlab_incremental_scope_resolves_touched_discussion() -> None:
+    prov, resolved = _gitlab([_gl_disc("d1")])
+    prov.resolve_stale(scope=StaleScope.from_diff(_DIFF_DB, full=False))
+    assert len(resolved) == 1
+
+
+def test_gitlab_full_scope_resolves_as_before() -> None:
+    prov, resolved = _gitlab([_gl_disc("d1")])
+    prov.resolve_stale(scope=StaleScope.from_diff(_DIFF_README, full=True))
+    assert len(resolved) == 1
+
+
+# ---------------------------------------------------------------------------
+# Bitbucket
+# ---------------------------------------------------------------------------
+
+_BB_BOT = "bot-account"
+
+
+def _bitbucket(comments: list[dict[str, Any]], *, user_status: int = 200,
+               comments_status: int = 200, verdicts: bool = True) -> BitbucketProvider:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET" and req.url.path.rstrip("/").endswith("/user"):
+            if user_status >= 400:
+                return httpx.Response(user_status, json={})
+            return httpx.Response(200, json={"account_id": _BB_BOT})
+        if req.method == "GET" and req.url.path.endswith("/comments"):
+            if comments_status >= 400:
+                return httpx.Response(comments_status, json={})
+            return httpx.Response(200, json={"values": comments})
+        return httpx.Response(200, json={})
+
+    cfg = BitbucketConfig(workspace="ws", repo_slug="repo", pr_id=7, email="x@y",
+                          api_token="t", verdicts=verdicts)
+    return BitbucketProvider(config=cfg, client=_client(handler, "https://api.bitbucket.org/2.0"))
+
+
+def _bb_summary(body: str, *, account: str = _BB_BOT) -> dict[str, Any]:
+    raw = f"{SUMMARY_MARKER_HIDDEN_PREFIX} sha=abc1234)\n{body}"
+    return {"id": 1, "content": {"raw": raw}, "user": {"account_id": account}}
+
+
+_BB_BULLET = "### Findings\n- ⛔ **[Critical]** **[F1]** [security-reviewer] SQL injection"
+
+
+def test_bitbucket_body_critical_is_a_blocker() -> None:
+    body = _BB_BULLET + "\n" + build_id_map_marker({fingerprint(_CRIT): 1}, hidden=True)
+    pb = _bitbucket([_bb_summary(body)]).prior_blocking_findings()
+    assert pb.known is True
+    assert [(b.label, b.severity) for b in pb.blockers] == [("F1", "Critical")]
+
+
+def test_bitbucket_verdict_clears_the_blocker() -> None:
+    fp = fingerprint(_CRIT)
+    body = "\n".join([
+        _BB_BULLET,
+        build_id_map_marker({fp: 1}, hidden=True),
+        build_verdicts_marker({fp: "dismissed"}, hidden=True),
+    ])
+    pb = _bitbucket([_bb_summary(body)]).prior_blocking_findings()
+    assert pb.known is True
+    assert pb.blockers == ()
+
+
+def test_bitbucket_reads_the_notice_from_the_last_run() -> None:
+    notice = render_notice(PriorBlockers(blockers=(PriorBlocker(severity="High", finding_id=5),)))
+    pb = _bitbucket([_bb_summary("## AI Review Findings\n\n" + notice)]).prior_blocking_findings()
+    assert [(b.label, b.severity) for b in pb.blockers] == [("F5", "High")]
+
+
+def test_bitbucket_ignores_a_comment_from_another_account() -> None:
+    pb = _bitbucket([_bb_summary(_BB_BULLET, account="mallory")]).prior_blocking_findings()
+    assert pb.known is True
+    assert pb.blockers == ()
+
+
+def test_bitbucket_unknown_identity_fails_closed() -> None:
+    pb = _bitbucket([_bb_summary(_BB_BULLET)], user_status=500).prior_blocking_findings()
+    assert pb.known is False
+
+
+def test_bitbucket_read_error_fails_closed() -> None:
+    pb = _bitbucket([], comments_status=500).prior_blocking_findings()
+    assert pb.known is False
+
+
+def test_bitbucket_no_summary_yet_is_known_and_empty() -> None:
+    pb = _bitbucket([]).prior_blocking_findings()
+    assert pb.known is True
+    assert pb.blockers == ()
+
+
+def test_bitbucket_hint_says_when_verdicts_are_off() -> None:
+    pb = _bitbucket([_bb_summary(_BB_BULLET)], verdicts=False).prior_blocking_findings()
+    assert "AI_BITBUCKET_VERDICTS" in render_notice(pb)

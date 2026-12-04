@@ -14,6 +14,7 @@ from ai_pr_review.agents.roster import AgentSpec
 from ai_pr_review.findings.models import Finding
 from ai_pr_review.llm.base import LLMRequest, LLMResponse
 from ai_pr_review.orchestrate import OrchestrationConfig, run_review
+from ai_pr_review.vcs._blockers import PriorBlocker, PriorBlockers, StaleScope
 from ai_pr_review.vcs.protocol import (
     DiffContext,
     FindingsResult,
@@ -97,10 +98,19 @@ class _FakeProvider:
             skipped=self.findings_skipped,
         )
 
-    def resolve_stale(self, current_review_id: int | None = None) -> StaleResult:
+    prior: PriorBlockers = field(default_factory=PriorBlockers)
+    stale_scopes: list[StaleScope | None] = field(default_factory=list)
+
+    def resolve_stale(
+        self, current_review_id: int | None = None, *, scope: StaleScope | None = None
+    ) -> StaleResult:
         self.last_call_order.append("resolve_stale")
         self.stale_calls += 1
+        self.stale_scopes.append(scope)
         return StaleResult()
+
+    def prior_blocking_findings(self) -> PriorBlockers:
+        return self.prior
 
     advance_sha_watermark_retval: bool = True
 
@@ -779,7 +789,9 @@ def test_retry_exhausted_in_stale_is_captured_not_propagated(tmp_path: Path) -> 
 
     @dataclass
     class _RaisingProvider(_FakeProvider):
-        def resolve_stale(self, current_review_id: int | None = None) -> StaleResult:
+        def resolve_stale(
+            self, current_review_id: int | None = None, *, scope: StaleScope | None = None
+        ) -> StaleResult:
             self.stale_calls += 1
             raise RetryExhaustedError("network down after 3 attempts")
 
@@ -1710,3 +1722,122 @@ def test_analyzer_findings_do_not_make_unreadable_output_readable(tmp_path: Path
         assert result.outcome.incomplete is True
 
     anyio.run(_run)
+
+
+# ---------------------------------------------------------------------------
+# GHSA-r6qw-75pj-xmjm: earlier open blockers and stale-thread scope
+# ---------------------------------------------------------------------------
+
+
+def _run_clean(
+    provider: Any, tmp_path: Path, *, cfg: OrchestrationConfig | None = None,
+    diff_text: str = "",
+) -> Any:
+    ctx = _make_dispatch_context(tmp_path)
+
+    async def _go() -> Any:
+        return await run_review(
+            diff=DiffContext(diff_text=diff_text, head_sha="abc1234567"),
+            summary_text="",
+            agents=[],
+            llm_call=_llm_call_factory({}),
+            dispatch_context=ctx,
+            provider=provider,
+            config=cfg,
+        )
+
+    return anyio.run(_go)
+
+
+def test_open_prior_blocker_blocks_approve_and_names_it(tmp_path: Path) -> None:
+    provider = _FakeProvider(
+        prior=PriorBlockers(blockers=(PriorBlocker(severity="Critical", finding_id=3),))
+    )
+    result = _run_clean(provider, tmp_path)
+    assert result.outcome.event == "COMMENT"
+    assert result.outcome.may_approve is False
+    posted = provider.findings_calls[0]
+    assert posted["event"] == "COMMENT"
+    assert "F3 (Critical)" in posted["usage_warning"]
+
+
+def test_no_prior_blocker_approves_without_notice(tmp_path: Path) -> None:
+    provider = _FakeProvider()
+    result = _run_clean(provider, tmp_path)
+    assert result.outcome.event == "APPROVE"
+    assert provider.findings_calls[0]["usage_warning"] == ""
+
+
+def test_unknown_prior_state_fails_closed(tmp_path: Path) -> None:
+    provider = _FakeProvider(prior=PriorBlockers.unknown())
+    result = _run_clean(provider, tmp_path)
+    assert result.outcome.event == "COMMENT"
+    assert result.outcome.may_approve is False
+    assert "could not be read" in provider.findings_calls[0]["usage_warning"]
+
+
+def test_raising_prior_lookup_fails_closed(tmp_path: Path) -> None:
+    @dataclass
+    class _Raising(_FakeProvider):
+        def prior_blocking_findings(self) -> PriorBlockers:
+            raise RuntimeError("boom")
+
+    result = _run_clean(_Raising(), tmp_path)
+    assert result.outcome.event == "COMMENT"
+    assert result.outcome.may_approve is False
+
+
+def test_provider_without_prior_lookup_fails_closed(tmp_path: Path) -> None:
+    inner = _FakeProvider()
+
+    class _NoLookup:
+        post_summary = inner.post_summary
+        post_findings = inner.post_findings
+        resolve_stale = inner.resolve_stale
+        advance_sha_watermark = inner.advance_sha_watermark
+
+    result = _run_clean(_NoLookup(), tmp_path)
+    assert result.outcome.event == "COMMENT"
+    assert inner.findings_calls[0]["event"] == "COMMENT"
+
+
+def test_skip_path_counts_prior_blockers(tmp_path: Path) -> None:
+    provider = _FakeProvider(
+        prior=PriorBlockers(blockers=(PriorBlocker(severity="High", finding_id=2),))
+    )
+    ctx = _make_dispatch_context(tmp_path)
+
+    async def _go() -> Any:
+        return await run_review(
+            diff=DiffContext(diff_text="", head_sha="abc1234567"),
+            summary_text="", agents=[], llm_call=_llm_call_factory({}),
+            dispatch_context=ctx, provider=provider, skip_reason="no changed files",
+        )
+
+    result = anyio.run(_go)
+    assert result.skipped is True
+    assert result.outcome.may_approve is False
+
+
+_SCOPE_DIFF = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x\n+y\n"
+
+
+def test_incremental_run_passes_an_incremental_scope(tmp_path: Path) -> None:
+    provider = _FakeProvider()
+    _run_clean(provider, tmp_path, diff_text=_SCOPE_DIFF,
+               cfg=OrchestrationConfig(is_incremental=True))
+    scope = provider.stale_scopes[0]
+    assert scope is not None and scope.full is False
+    assert ("a.py", 1) in scope.added_lines
+
+
+def test_full_run_passes_a_full_scope(tmp_path: Path) -> None:
+    provider = _FakeProvider()
+    _run_clean(provider, tmp_path, diff_text=_SCOPE_DIFF,
+               cfg=OrchestrationConfig(is_incremental=False))
+    scope = provider.stale_scopes[0]
+    assert scope is not None and scope.full is True
+
+
+def test_orchestration_config_defaults_to_incremental() -> None:
+    assert OrchestrationConfig().is_incremental is True

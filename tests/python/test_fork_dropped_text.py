@@ -30,6 +30,7 @@ from ai_pr_review.review.preflight import (
     should_run_issue_linker,
     should_run_summarizer,
 )
+from ai_pr_review.vcs._blockers import PriorBlockers
 from ai_pr_review.vcs.protocol import FindingsResult, StaleResult, SummaryResult
 from tests.python.test_fork_budget import Backend as _BudgetBackend
 from tests.python.test_fork_spend import SpendMem as _SpendBackend
@@ -91,6 +92,9 @@ class _Provider(_BudgetBackend, _SpendBackend):
 
     def resolve_stale(self, **kwargs: Any) -> StaleResult:
         return StaleResult(threads_resolved=0, reviews_dismissed=0)
+
+    def prior_blocking_findings(self) -> PriorBlockers:
+        return PriorBlockers()
 
     def advance_sha_watermark(self, new_sha: str) -> bool:
         return True

@@ -24,6 +24,12 @@ from urllib.parse import quote
 import httpx
 
 from ai_pr_review.findings.models import Finding
+from ai_pr_review.vcs._blockers import (
+    BLOCKING_SEVERITIES,
+    PriorBlocker,
+    PriorBlockers,
+    StaleScope,
+)
 from ai_pr_review.vcs._body import (
     TOKEN_TABLE_OPEN_MARKER,
     also_reported_notes,
@@ -76,6 +82,22 @@ _MAX_GITLAB_BODY_SIZE: Final[int] = 250_000
 # token is invalid. Callers that distinguish hard-auth-failure from "unknown"
 # check for this value and abort rather than degrading.
 _BOT_IDENTITY_AUTH_FAILED: Final[str] = "__auth_failed__"
+
+
+def _discussion_in_scope(note: dict[str, Any], scope: StaleScope) -> bool:
+    """True when this run re-evaluated the line of a discussion's first note.
+
+    A note with no new-side line (on a removed line, or not positioned)
+    counts as outdated, so it is in scope when its file is in the diff.
+    """
+    position = note.get("position") or {}
+    path = position.get("new_path") or position.get("old_path")
+    if not isinstance(path, str) or not path:
+        return scope.full
+    line = position.get("new_line")
+    if not isinstance(line, int):
+        return scope.touches(path, (), outdated=True)
+    return scope.touches(path, (line,), outdated=False)
 
 
 @dataclass(frozen=True)
@@ -1021,7 +1043,72 @@ class GitLabProvider:
     # ------------------------------------------------------------------
     # resolve_stale — marker-gated discussion resolution
     # ------------------------------------------------------------------
-    def resolve_stale(self, current_review_id: int | None = None) -> StaleResult:
+    def prior_blocking_findings(self) -> PriorBlockers:
+        """Unresolved bot discussions whose finding is High or Critical.
+
+        GHSA-r6qw-75pj-xmjm. GitLab has no verdict system, so an unresolved
+        bot discussion is what counts as open. Fails closed: an unknown bot
+        identity or a read error returns `PriorBlockers.unknown()`.
+        """
+        from ai_pr_review.vcs._canonical import _HEADER_SEVERITY_RE
+        from ai_pr_review.vcs.marker import extract_inline_meta
+
+        bot_username = self._get_bot_username()
+        if bot_username is None or bot_username == _BOT_IDENTITY_AUTH_FAILED:
+            logger.warning(
+                "gitlab: bot username unresolved, so earlier findings cannot be "
+                "read and APPROVE is blocked this run"
+            )
+            return PriorBlockers.unknown()
+        errors_before = len(self._errors)
+        try:
+            discussions = self._fetch_discussions()
+        except Exception as exc:  # noqa: BLE001 -- fail closed on any error
+            logger.warning("gitlab: could not read discussions, APPROVE is blocked: %s", exc)
+            return PriorBlockers.unknown()
+        if len(self._errors) != errors_before:
+            logger.warning(
+                "gitlab: could not read discussions, APPROVE is blocked: %s",
+                "; ".join(self._errors[errors_before:]),
+            )
+            return PriorBlockers.unknown()
+
+        blockers: list[PriorBlocker] = []
+        for disc in discussions:
+            notes = disc.get("notes") or []
+            if not notes:
+                continue
+            first = notes[0]
+            if not first.get("resolvable", False) or first.get("resolved", False):
+                continue
+            body = str(first.get("body") or "")
+            author = ((first.get("author") or {}).get("username")) or None
+            if not is_owned_by_us(body, author, bot_username, kind="inline"):
+                continue
+            meta = extract_inline_meta(body)
+            severity = meta.sev if meta else None
+            if severity is None:
+                match = _HEADER_SEVERITY_RE.search(body.splitlines()[0] if body else "")
+                severity = match.group(1) if match else None
+            if severity not in BLOCKING_SEVERITIES:
+                continue
+            position = first.get("position") or {}
+            path = position.get("new_path") or position.get("old_path") or ""
+            line = position.get("new_line") or position.get("old_line")
+            location = f"{path}:{line}" if path and isinstance(line, int) else str(path)
+            blockers.append(PriorBlocker(
+                severity=str(severity), fingerprint=meta.fp if meta else None,
+                location=location,
+            ))
+        blockers.sort(key=lambda b: (b.severity != "Critical", b.location))
+        return PriorBlockers(
+            blockers=tuple(blockers),
+            hint="Resolve each discussion when its finding is fixed.",
+        )
+
+    def resolve_stale(
+        self, current_review_id: int | None = None, *, scope: StaleScope | None = None
+    ) -> StaleResult:
         bot_username = self._get_bot_username()
         if bot_username == _BOT_IDENTITY_AUTH_FAILED:
             # 4xx on GET /user means the token is invalid. The error is already
@@ -1063,6 +1150,10 @@ class GitLabProvider:
             author = ((first.get("author") or {}).get("username")) or None
             if not is_owned_by_us(body, author, bot_username, kind="inline"):
                 skipped_no_marker += 1
+                continue
+            if scope is not None and not _discussion_in_scope(first, scope):
+                # GHSA-r6qw-75pj-xmjm: an incremental run did not look at
+                # this line again, so the discussion stays open.
                 continue
             try:
                 ok, status, body_snippet = self._resolve_discussion(disc_id)
