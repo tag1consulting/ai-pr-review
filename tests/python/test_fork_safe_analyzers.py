@@ -150,22 +150,21 @@ def _trufflehog_command(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tupl
     return list(run.call_args.args[0]), findings
 
 
-def test_trufflehog_ignores_the_repo_config_and_allowlist_on_a_fork_run(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-) -> None:
-    cmd, _ = _trufflehog_command(monkeypatch, tmp_path)
-    assert "--config" in cmd
-    _env.configure_fork_isolation(True)
-    cmd, _ = _trufflehog_command(monkeypatch, tmp_path)
-    assert "--config" not in cmd
+def test_trufflehog_never_uses_the_tree_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # GHSA-8f3w-g3p7-w3vj: the config comes from the base ref only, on a fork run and on any other run.
+    for fork_run in (False, True):
+        _env.configure_fork_isolation(fork_run)
+        cmd, _ = _trufflehog_command(monkeypatch, tmp_path)
+        assert "--config" not in cmd
 
 
-def test_the_trufflehog_allowlist_is_not_loaded_on_a_fork_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    loaded: list[Path] = []
-    monkeypatch.setattr(trufflehog_mod, "_load_allowlist", lambda ws: loaded.append(ws) or set())
-    _env.configure_fork_isolation(True)
-    _trufflehog_command(monkeypatch, tmp_path)
-    assert loaded == []
+def test_the_trufflehog_allowlist_never_comes_from_the_tree(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    loaded: list[object] = []
+    monkeypatch.setattr(trufflehog_mod, "_load_allowlist", lambda text: loaded.append(text) or set())
+    for fork_run in (False, True):
+        _env.configure_fork_isolation(fork_run)
+        _trufflehog_command(monkeypatch, tmp_path)
+    assert loaded == [None, None]
 
 
 # --- suppressions ---------------------------------------------------------------------------------

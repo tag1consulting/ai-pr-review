@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -9,6 +10,8 @@ import pytest
 
 from ai_pr_review.analyzers.native.trufflehog import _load_allowlist, _run_trufflehog
 from ai_pr_review.manifest import ChangedFiles
+
+from ._base_ref_repo import base_ref_main, make_repo  # noqa: F401
 
 _FIXTURE_DIR = Path(__file__).parent.parent / "fixtures" / "trufflehog"
 
@@ -22,33 +25,71 @@ def _make_cf(files: list[str]) -> ChangedFiles:
 
 
 class TestLoadAllowlist:
-    def test_no_config_file_returns_empty(self, tmp_path: Path) -> None:
-        result = _load_allowlist(tmp_path)
-        assert result == set()
+    def test_no_config_file_returns_empty(self) -> None:
+        assert _load_allowlist(None) == set()
 
-    def test_config_with_paths_returns_set(self, tmp_path: Path) -> None:
-        (tmp_path / ".trufflehog.yml").write_text(
-            "allowlist:\n  paths:\n    - ai_pr_review/config.py\n    - scripts/deploy.sh\n"
-        )
-        result = _load_allowlist(tmp_path)
+    def test_config_with_paths_returns_set(self) -> None:
+        result = _load_allowlist("allowlist:\n  paths:\n    - ai_pr_review/config.py\n    - scripts/deploy.sh\n")
         assert "ai_pr_review/config.py" in result
         assert "scripts/deploy.sh" in result
 
-    def test_empty_paths_returns_empty(self, tmp_path: Path) -> None:
-        (tmp_path / ".trufflehog.yml").write_text("allowlist:\n  paths: []\n")
-        result = _load_allowlist(tmp_path)
-        assert result == set()
+    def test_empty_paths_returns_empty(self) -> None:
+        assert _load_allowlist("allowlist:\n  paths: []\n") == set()
 
-    def test_malformed_yaml_returns_empty(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-        (tmp_path / ".trufflehog.yml").write_text(":\ninvalid: [yaml")
+    def test_malformed_yaml_returns_empty(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level("WARNING"):
-            result = _load_allowlist(tmp_path)
+            result = _load_allowlist(":\ninvalid: [yaml")
         assert result == set()
 
-    def test_non_dict_yaml_returns_empty(self, tmp_path: Path) -> None:
-        (tmp_path / ".trufflehog.yml").write_text("- a\n- b\n")
-        result = _load_allowlist(tmp_path)
-        assert result == set()
+    def test_non_dict_yaml_returns_empty(self) -> None:
+        assert _load_allowlist("- a\n- b\n") == set()
+
+
+class TestConfigFromBaseRefOnly:
+    """GHSA-8f3w-g3p7-w3vj: .trufflehog.yml is read from the base ref, never from the PR tree."""
+
+    def _run(self, repo: Path, monkeypatch: pytest.MonkeyPatch, stdout: str = "") -> tuple[list[str], list]:
+        monkeypatch.chdir(repo)
+        real_run = subprocess.run
+        calls: list[list[str]] = []
+
+        def fake_run(argv: list[str], **kwargs: object) -> object:
+            if argv[0] == "git":  # the base-ref read
+                return real_run(argv, **kwargs)  # type: ignore[call-overload]
+            calls.append(list(argv))
+            return MagicMock(returncode=0, stdout=stdout, stderr="")
+
+        with (
+            patch("ai_pr_review.analyzers.native.trufflehog.shutil.which", return_value="/usr/bin/trufflehog"),
+            patch("ai_pr_review.analyzers.native.trufflehog.subprocess.run", side_effect=fake_run),
+        ):
+            findings = _run_trufflehog(_make_cf(["a.py"]), repo / "diff.txt")
+        return calls[-1], findings
+
+    @pytest.mark.usefixtures("base_ref_main")
+    def test_pr_config_is_not_used(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        repo = make_repo(tmp_path, {}, {".trufflehog.yml": "allowlist:\n  paths: [a.py]\n", "a.py": "x\n"})
+        unverified = (
+            '{"DetectorName":"AWS","Verified":false,"Raw":"x",'
+            '"SourceMetadata":{"Data":{"Filesystem":{"file":"a.py","line":1}}}}\n'
+        )
+        cmd, findings = self._run(repo, monkeypatch, unverified)
+        assert "--config" not in cmd
+        assert len(findings) == 1
+
+    @pytest.mark.usefixtures("base_ref_main")
+    def test_base_config_is_used(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        base = "allowlist:\n  paths: [a.py]\n"
+        repo = make_repo(tmp_path, {".trufflehog.yml": base}, {".trufflehog.yml": "detectors: []\n", "a.py": "x\n"})
+        unverified = (
+            '{"DetectorName":"AWS","Verified":false,"Raw":"x",'
+            '"SourceMetadata":{"Data":{"Filesystem":{"file":"a.py","line":1}}}}\n'
+        )
+        cmd, findings = self._run(repo, monkeypatch, unverified)
+        config = Path(cmd[cmd.index("--config") + 1])
+        assert config.read_text() == base
+        assert not config.resolve().is_relative_to(repo.resolve())
+        assert findings == []
 
 
 class TestRunTrufflehogGuards:
@@ -89,10 +130,6 @@ class TestRunTrufflehogFindings:
         f = tmp_path / "settings.py"
         f.write_text("secret = 'abc'\n")
         cf = _make_cf([str(f)])
-
-        # Write allowlist if requested
-        if allowlist_yaml:
-            (tmp_path / ".trufflehog.yml").write_text(allowlist_yaml)
 
         with (
             patch("ai_pr_review.analyzers.native.trufflehog.shutil.which", return_value="/usr/bin/trufflehog"),
