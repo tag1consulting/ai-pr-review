@@ -452,6 +452,9 @@ async def build_review_runtime(
     diff_text = str(payload.get("diff") or "")
     head_sha = str(payload.get("head") or config.head_sha)
     base_ref = str(payload.get("base") or config.base_ref)
+    # Analyzers read their config from this ref only, never from the PR tree (GHSA-8f3w-g3p7-w3vj).
+    from ai_pr_review.analyzers.native._base_config import configure_base_ref
+    configure_base_ref(base_ref)
     manifest_text = str(payload.get("manifest") or "")
     is_incremental = bool(payload.get("is_incremental"))
 
