@@ -20,6 +20,7 @@ import subprocess  # noqa: F401
 from pathlib import Path
 from typing import Any, Literal
 
+from ai_pr_review.analyzers.native import _base_config
 from ai_pr_review.analyzers.native._cli_runner import run_cli_json_analyzer
 from ai_pr_review.findings.models import Finding
 from ai_pr_review.manifest import ChangedFiles
@@ -51,6 +52,23 @@ _HIGH_SEVERITY_CHECKS = frozenset({
 })
 
 
+# Used when the base ref has no kube-linter config. An explicit --config stops
+# kube-linter from reading .kube-linter.yaml from the workspace.
+_DEFAULT_CONFIG = "checks: {}\n"
+
+
+def _config_path() -> Path:
+    """The kube-linter config: .kube-linter.yaml or .kube-linter.yml from the base ref, or the default.
+
+    Never the pull request tree (GHSA-8f3w-g3p7-w3vj). The copy sits outside the workspace.
+    """
+    for name in (".kube-linter.yaml", ".kube-linter.yml"):
+        text = _base_config.read_base_file(name)
+        if text is not None:
+            return _base_config.materialize("kube-linter", name, text)
+    return _base_config.materialize("kube-linter", "kube-linter.yaml", _DEFAULT_CONFIG)
+
+
 def _is_k8s_manifest(path: str) -> bool:
     """Return True if the file looks like a Kubernetes manifest (apiVersion + kind)."""
     p = Path(path)
@@ -78,9 +96,15 @@ def _run_kube_linter(changed_files: ChangedFiles, diff_file: Path) -> list[Findi
         logger.warning("[ai-pr-review] WARNING: kube-linter not found; skipping.")
         return []
 
+    try:
+        config = _config_path()
+    except OSError as exc:
+        logger.warning("[ai-pr-review] WARNING: could not write the kube-linter config: %s; skipping.", exc)
+        return []
+
     return run_cli_json_analyzer(
         tool="kube-linter",
-        command=["kube-linter", "lint", "--format", "json", "--", *eligible],
+        command=["kube-linter", "lint", "--config", str(config), "--format", "json", "--", *eligible],
         timeout_secs=_TIMEOUT_SECS,
         # kube-linter exits 1 when violations are found -- the runner's
         # default success set ({0, 1}) already covers this.
