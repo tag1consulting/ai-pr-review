@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ai_pr_review.agents.dispatch import (
@@ -275,6 +275,25 @@ def _post_skip(
     )
 
 
+def _block_approval_on_unreviewed_files(
+    outcome: ReviewOutcome, diff: DiffContext
+) -> ReviewOutcome:
+    """Turn an APPROVE into COMMENT when a changed text file showed no hunks.
+
+    The reviewers did not see the content of such a file (GHSA-7qgj-qpm8-2hfc),
+    so the review is incomplete, the same as when an agent fails: the event
+    becomes COMMENT and ``may_approve`` becomes False. REQUEST_CHANGES is kept.
+    """
+    if not diff.unreviewed_text_files or not (outcome.may_approve or outcome.event == "APPROVE"):
+        return outcome
+    logger.warning(
+        "Not approving: %d changed text file(s) have no hunks in the reviewed diff.",
+        len(diff.unreviewed_text_files),
+    )
+    event = "COMMENT" if outcome.event == "APPROVE" else outcome.event
+    return replace(outcome, event=event, may_approve=False, incomplete=True)
+
+
 async def run_review(
     *,
     diff: DiffContext,
@@ -461,6 +480,7 @@ async def run_review(
         ),
         cfg.approval_ceiling,
     )
+    outcome = _block_approval_on_unreviewed_files(outcome, diff)
 
     # Phase 3.5: render the token-usage block and (separately) its optional
     # high-usage warning line (#758; both fail-soft, "" disables insertion).

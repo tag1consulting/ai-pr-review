@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import codecs
 import logging
+import re
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
 
 from ai_pr_review.analyzers._env import GIT_SAFE_ARGS, git_env
-from ai_pr_review.diff.parse import safe_decode_git_path
+from ai_pr_review.diff.parse import parse_diff, safe_decode_git_path
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +36,9 @@ class DiffResult:
     head: str
     is_incremental: bool
     fallback_reason: str = field(default="")
+    # Text files whose content changed but whose diff has no hunks. A review
+    # with any such file must not approve (GHSA-7qgj-qpm8-2hfc).
+    unreviewed_text_files: list[str] = field(default_factory=list)
 
 
 # Paths excluded from diff (lockfiles, vendor, generated).
@@ -111,19 +116,173 @@ _GIT_FORMAT_CONFIG = [
     "-c", "diff.noprefix=false",
     "-c", "diff.relative=false",
 ]
-_DIFF_FORMAT_OPTIONS = ["--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--no-ext-diff"]
+# The PR must not decide how its own diff is shown (GHSA-7qgj-qpm8-2hfc).
+# --no-ext-diff and --no-textconv stop a diff driver from replacing the content.
+# --ignore-submodules=none stops a .gitmodules "ignore" setting from hiding a submodule change.
+# --text is not used: it prints the raw bytes of real binary files, which are not valid text.
+# The .gitattributes file is read from the base ref instead (see _attr_source_args), and a
+# text file that still shows no hunks blocks approval (see _unreviewed_text_files).
+_DIFF_FORMAT_OPTIONS = [
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--ignore-submodules=none",
+]
+
+# `git --attr-source=<tree>` came in git 2.40.
+_ATTR_SOURCE_MIN_GIT = (2, 40)
+
+
+def _git_version(git: list[str]) -> tuple[int, int] | None:
+    """The (major, minor) version of git, or None when it cannot be read."""
+    result = subprocess.run(
+        git + ["version"], capture_output=True, text=True, env=git_env()
+    )
+    match = re.search(r"(\d+)\.(\d+)", result.stdout or "")
+    if result.returncode != 0 or not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def _attr_source_args(git: list[str], base_ref: str) -> list[str]:
+    """Global git options that read attributes from the base ref, not from the PR.
+
+    A PR can add a .gitattributes file that marks text files as binary. Git then
+    shows "Binary files differ" and no content. With ``--attr-source`` git reads
+    the attributes from the base tree only. When the base ref has no tree, the
+    empty tree is used, so no attributes apply. When git is older than 2.40,
+    no option is returned and a warning is logged. The no-hunks check in
+    ``_unreviewed_text_files`` then stops an approval.
+    """
+    version = _git_version(git)
+    if version is None or version < _ATTR_SOURCE_MIN_GIT:
+        logger.warning(
+            "git %s does not support --attr-source. The PR's .gitattributes can change "
+            "how the diff is shown. A text file with no hunks blocks approval.",
+            ".".join(map(str, version)) if version else "(unknown version)",
+        )
+        return []
+    tree = subprocess.run(
+        git + ["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{base_ref}^{{tree}}"],
+        capture_output=True,
+        text=True,
+        env=git_env(),
+    )
+    oid = tree.stdout.strip() if tree.returncode == 0 else ""
+    if not oid:
+        empty = subprocess.run(
+            git + ["hash-object", "-t", "tree", "--stdin"],
+            input="",
+            capture_output=True,
+            text=True,
+            env=git_env(),
+        )
+        oid = empty.stdout.strip() if empty.returncode == 0 else ""
+    if not oid:
+        logger.warning("Could not resolve a tree for --attr-source. A text file with no hunks blocks approval.")
+        return []
+    return [f"--attr-source={oid}"]
+
+
+# Extensions of files that are binary by nature. A file with one of these
+# extensions and content that is not UTF-8 text may show no hunks. Every other
+# changed file with no hunks is treated as hidden text.
+_BINARY_EXTENSIONS = frozenset({
+    "png", "jpg", "jpeg", "gif", "bmp", "ico", "webp", "tif", "tiff", "avif", "heic",
+    "woff", "woff2", "ttf", "otf", "eot",
+    "zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "tar", "jar", "war",
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods",
+    "mp3", "mp4", "wav", "ogg", "webm", "mov", "avi", "flac",
+    "so", "dll", "dylib", "exe", "o", "a", "class", "pyc", "wasm",
+    "sqlite", "db",
+})
+_TEXT_PROBE_BYTES = 8192
+
+
+def _blob_head(git: list[str], oid: str) -> bytes | None:
+    """The first bytes of blob *oid*, or None when it is empty or cannot be read."""
+    with subprocess.Popen(
+        git + ["cat-file", "blob", oid],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=git_env(),
+    ) as proc:
+        assert proc.stdout is not None
+        data = proc.stdout.read(_TEXT_PROBE_BYTES)
+        proc.kill()
+    return data or None
+
+
+def _blob_size(git: list[str], oid: str) -> int | None:
+    """The size of blob *oid* in bytes, or None when it cannot be read."""
+    result = subprocess.run(
+        git + ["cat-file", "-s", oid], capture_output=True, text=True, env=git_env()
+    )
+    size = result.stdout.strip()
+    return int(size) if result.returncode == 0 and size.isdigit() else None
+
+
+def _is_utf8_text(data: bytes) -> bool:
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        decoder.decode(data, final=False)
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _unreviewed_text_files(git: list[str], diff_text: str) -> list[str]:
+    """Changed files whose content changed but whose diff shows no hunks.
+
+    A file block with an ``index <old>..<new>`` line had its content change.
+    When that block has no ``@@`` hunk, git showed it as binary, so the
+    reviewers did not see the change. Such a file is safe to skip only when
+    its name has a binary extension and its new content is not UTF-8 text.
+    Every other file is returned, and the caller must not approve the review.
+    """
+    files = parse_diff(diff_text)
+    blocks: list[tuple[str, bool]] = []  # (new blob id, has hunk) per "diff --git" block
+    for line in diff_text.split("\n"):
+        if line.startswith("diff --git "):
+            blocks.append(("", False))
+        elif not blocks:
+            continue
+        elif line.startswith("@@"):
+            blocks[-1] = (blocks[-1][0], True)
+        elif not blocks[-1][1] and line.startswith("index ") and ".." in line:
+            new_oid = line[len("index "):].split("..", 1)[1].split(" ", 1)[0]
+            blocks[-1] = (new_oid, False)
+
+    unreviewed: list[str] = []
+    for fd, (new_oid, has_hunk) in zip(files, blocks, strict=False):
+        if has_hunk or not new_oid or fd.new_path is None:
+            continue  # shown, a header-only change, or a deletion
+        if set(new_oid) == {"0"} or _blob_size(git, new_oid) == 0:
+            continue  # an empty file has no hunks and nothing to hide
+        ext = fd.new_path.rsplit("/", 1)[-1].rpartition(".")[2].lower()
+        if ext in _BINARY_EXTENSIONS:
+            head = _blob_head(git, new_oid)
+            if head is not None and not _is_utf8_text(head):
+                continue
+        unreviewed.append(fd.new_path)
+    return unreviewed
 
 
 def _diff_variants(
-    git: list[str], range_spec: str, excludes: list[str]
+    git: list[str], range_spec: str, excludes: list[str], attr_args: list[str]
 ) -> tuple[list[str], str, str]:
     """Run the three git-diff variants (names, stat, full text) for range_spec.
+
+    *attr_args* comes from ``_attr_source_args``. It is a required argument so a
+    new call site cannot forget it.
 
     Raises:
         GitDiffError: if any of the three subprocesses exits non-zero (e.g.
             range_spec references a ref that doesn't exist locally).
     """
-    git = git + _GIT_FORMAT_CONFIG
+    git = git + attr_args + _GIT_FORMAT_CONFIG
     changed_result = subprocess.run(
         git + ["diff", *_DIFF_FORMAT_OPTIONS, "--name-only", range_spec] + ["--"] + excludes,
         capture_output=True,
@@ -153,12 +312,49 @@ def _diff_variants(
     return changed_files, diff_stat, diff_result.stdout
 
 
+def _is_clean_merge(git: list[str], merge: str) -> bool:
+    """True only when *merge* has two parents and its tree is their clean merge.
+
+    A merge commit can carry changes that neither parent has. Its tree then
+    differs from the tree that ``git merge-tree --write-tree`` builds from the
+    two parents. A conflict, a git error, a git without ``--write-tree``
+    (older than 2.38), or more than two parents all count as not clean, so
+    the caller reviews the full diff.
+    """
+    parents = subprocess.run(
+        git + ["rev-list", "--parents", "-n", "1", merge],
+        capture_output=True,
+        text=True,
+        env=git_env(),
+    )
+    ids = parents.stdout.split()
+    if parents.returncode != 0 or len(ids) != 3:
+        return False
+    merged = subprocess.run(
+        git + ["merge-tree", "--write-tree", ids[1], ids[2]],
+        capture_output=True,
+        text=True,
+        env=git_env(),
+    )
+    merged_tree = merged.stdout.split("\n", 1)[0].strip()
+    if merged.returncode != 0 or not merged_tree:
+        return False
+    own = subprocess.run(
+        git + ["rev-parse", "--verify", "--quiet", f"{merge}^{{tree}}"],
+        capture_output=True,
+        text=True,
+        env=git_env(),
+    )
+    return own.returncode == 0 and own.stdout.strip() == merged_tree
+
+
 def _filtered_diff(
     diff_base: str,
     head_sha: str,
     base_ref: str,
     workspace: str = ".",
     exclude_patterns: list[str] | None = None,
+    attr_args: list[str] | None = None,
 ) -> tuple[list[str] | None, str, str, str]:
     """Filter base-branch merge commits out of diff_base..head_sha.
 
@@ -167,9 +363,14 @@ def _filtered_diff(
     Cherry-picks all non-merge commits from the range onto a synthetic branch
     and diffs that against diff_base.
 
+    The replay drops every merge commit, so it is used only when each merge in
+    the range is a clean merge of its parents (``_is_clean_merge``). A merge
+    with its own changes makes the filter fall back to the full diff.
+
     Args:
         exclude_patterns: Resolved pathspec patterns to pass to ``git diff``.
             Defaults to ``_EXCLUDE_PATTERNS`` when *None*.
+        attr_args: Options from ``_attr_source_args``. Computed here when *None*.
 
     Returns (changed_files, diff_stat, diff_text, fallback_reason). On success
     or no-op, fallback_reason="" and changed_files/diff_stat/diff_text describe
@@ -180,6 +381,8 @@ def _filtered_diff(
     if exclude_patterns is None:
         exclude_patterns = list(_EXCLUDE_PATTERNS)
     git = _git_base(workspace)
+    if attr_args is None:
+        attr_args = _attr_source_args(git, base_ref)
 
     # 1. List merge commits in range
     merges_result = subprocess.run(
@@ -215,6 +418,17 @@ def _filtered_diff(
 
     if not qualifying:
         return (None, "", "", "")  # no base-branch merges to filter — signal no-op
+
+    # 2b. The replay below drops every merge commit in the range. That is safe
+    # only when no merge adds changes of its own (GHSA-7qgj-qpm8-2hfc).
+    for m in merges:
+        if not _is_clean_merge(git + attr_args, m):
+            reason = (
+                f"merge commit {m[:7]} is not a clean merge of its parents, "
+                "so it is reviewed in full"
+            )
+            logger.warning("Merge-commit filter: %s", reason)
+            return (None, "", "", reason)
 
     logger.info(
         "Merge-commit filter: %d upstream merge(s) found; building synthetic branch.",
@@ -295,7 +509,7 @@ def _filtered_diff(
 
             filtered_range = f"{diff_base}..{synthetic_tip}"
             changed_files, diff_stat, filtered_text = _diff_variants(
-                git, filtered_range, exclude_patterns
+                git, filtered_range, exclude_patterns, attr_args
             )
             logger.info(
                 "Merge-commit filter: synthetic diff ready (%s..%s).",
@@ -349,6 +563,7 @@ def compute_diff(
     """
     excludes = _resolve_excludes(exclude_patterns, exclude_patterns_mode)
     git = _git_base(workspace)
+    attr_args = _attr_source_args(git, base_ref)
 
     # Determine diff base
     incremental = False
@@ -384,13 +599,14 @@ def compute_diff(
         range_spec = f"{diff_base}...{head_sha}"
         label = f"full ({base_ref}..{head_sha[:7]})"
 
-    changed_files, diff_stat, diff_text = _diff_variants(git, range_spec, excludes)
+    changed_files, diff_stat, diff_text = _diff_variants(git, range_spec, excludes, attr_args)
     fallback_reason = ""
 
     # Optionally filter out upstream base-branch merges
     if ignore_merge_commits and review_target != "standalone":
         filtered_files, filtered_stat, filtered_text, fallback_reason = _filtered_diff(
-            diff_base, head_sha, base_ref, workspace, exclude_patterns=excludes
+            diff_base, head_sha, base_ref, workspace, exclude_patterns=excludes,
+            attr_args=attr_args,
         )
         if fallback_reason:
             # Filter failed (identity error, real conflict, worktree error, ...).
@@ -411,7 +627,7 @@ def compute_diff(
                 label = f"full ({base_ref}..{head_sha[:7]})"
                 incremental = False
                 changed_files, diff_stat, diff_text = _diff_variants(
-                    git, range_spec, excludes
+                    git, range_spec, excludes, attr_args
                 )
             # else: already computed the full three-dot range above — no-op.
         elif filtered_files is not None:
@@ -428,6 +644,15 @@ def compute_diff(
                 label = f"incremental, filtered ({diff_base[:7]}..{head_sha[:7]})"
         # filtered_files is None and fallback_reason == "" means no qualifying merges — no-op
 
+    unreviewed = _unreviewed_text_files(git, diff_text)
+    if unreviewed:
+        logger.warning(
+            "%d changed text file(s) show no hunks in the diff, so the reviewers cannot "
+            "see their content. The review will not approve. Files: %s",
+            len(unreviewed),
+            ", ".join(unreviewed[:20]),
+        )
+
     return DiffResult(
         diff_text=diff_text,
         changed_files=changed_files,
@@ -437,4 +662,5 @@ def compute_diff(
         head=head_sha,
         is_incremental=incremental,
         fallback_reason=fallback_reason,
+        unreviewed_text_files=unreviewed,
     )

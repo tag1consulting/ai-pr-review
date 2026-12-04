@@ -415,9 +415,35 @@ def test_bounded_fallback_on_real_cherry_pick_conflict(
         review_target="pr",
     )
 
-    assert result.fallback_reason == "cherry-pick conflict during merge-commit filtering"
+    # The hand-resolved merge is not a clean merge of its parents, so the
+    # filter now stops before the replay (GHSA-7qgj-qpm8-2hfc). The fallback
+    # must still be the bounded three-dot range.
+    assert result.fallback_reason.startswith("merge commit ")
+    assert "not a clean merge" in result.fallback_reason
     assert result.is_incremental is False
     assert result.diff_label.startswith("full (")
     assert "shared.txt" in result.changed_files
     assert "RESOLVED" in result.diff_text
     assert "1 file changed" in result.diff_stat
+
+
+def test_bounded_fallback_on_cherry_pick_conflict_with_clean_merges(
+    conflicting_merge_repo: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cherry-pick conflict path itself still falls back to the bounded range."""
+    from ai_pr_review.diff import compute as compute_mod
+
+    monkeypatch.setattr(compute_mod, "_is_clean_merge", lambda git, merge: True)
+    result = compute_diff(
+        base_ref=conflicting_merge_repo["base_ref"],
+        head_sha=conflicting_merge_repo["head_sha"],
+        workspace=conflicting_merge_repo["repo"],
+        last_reviewed_sha=conflicting_merge_repo["watermark"],
+        ignore_merge_commits=True,
+        review_target="pr",
+    )
+
+    assert result.fallback_reason == "cherry-pick conflict during merge-commit filtering"
+    assert result.is_incremental is False
+    assert result.diff_label.startswith("full (")
+    assert "RESOLVED" in result.diff_text

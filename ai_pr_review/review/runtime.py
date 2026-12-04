@@ -169,6 +169,14 @@ class ReviewRuntime:
     fork_spend_reservation: SpendReservation | None = None
 
 
+def _unreviewed_text_files(payload: dict[str, object]) -> tuple[str, ...]:
+    """The compute payload's ``unreviewed_text_files`` as a tuple of paths."""
+    raw = payload.get("unreviewed_text_files")
+    if not isinstance(raw, list):
+        return ()
+    return tuple(str(p) for p in raw)
+
+
 def _merge_allowlist(
     config_allow: tuple[str, ...],
     config_deny: tuple[str, ...],
@@ -1039,7 +1047,11 @@ async def build_review_runtime(
     return ReviewRuntime(
         config=config,
         provider=provider,
-        diff=DiffContext(diff_text=diff_text, head_sha=head_sha),
+        diff=DiffContext(
+            diff_text=diff_text,
+            head_sha=head_sha,
+            unreviewed_text_files=_unreviewed_text_files(payload),
+        ),
         summary_prefix=summary_prefix,
         is_incremental=is_incremental,
         manifest_text=manifest_text,

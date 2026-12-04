@@ -21,6 +21,9 @@ class DiffContext:
 
     diff_text: str
     head_sha: str
+    # Changed text files the diff shows with no hunks (GHSA-7qgj-qpm8-2hfc).
+    # The orchestrator never approves when this is not empty.
+    unreviewed_text_files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
