@@ -644,13 +644,28 @@ def test_trust_nobody_off_leaves_the_list_alone(monkeypatch: pytest.MonkeyPatch,
     assert ReviewConfig.from_env().fork_trusted_associations == ("OWNER", "COLLABORATOR")
 
 
+@pytest.mark.parametrize("spelling", ["true", "yes", "1", "on", "garbage"])
+def test_the_override_warning_is_exact_for_every_spelling(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], spelling: str
+) -> None:
+    """The text must not claim `=true` when the variable holds another spelling."""
+    monkeypatch.setenv("AI_FORK_TRUST_NOBODY", spelling)
+    monkeypatch.setenv("AI_FORK_TRUSTED_ASSOCIATIONS", "OWNER")
+    ReviewConfig.from_env()
+    err = capsys.readouterr().err
+    assert "overrides AI_FORK_TRUSTED_ASSOCIATIONS" in err
+    assert "AI_FORK_TRUST_NOBODY=true" not in err
+
+
 def test_trust_nobody_with_a_list_warns_and_an_author_is_not_trusted(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("AI_FORK_TRUST_NOBODY", "true")
     monkeypatch.setenv("AI_FORK_TRUSTED_ASSOCIATIONS", "OWNER")
     trusted = ReviewConfig.from_env().fork_trusted_associations
-    assert "AI_FORK_TRUST_NOBODY=true overrides AI_FORK_TRUSTED_ASSOCIATIONS" in capsys.readouterr().err
+    assert "AI_FORK_TRUST_NOBODY is on and overrides AI_FORK_TRUSTED_ASSOCIATIONS" in (
+        capsys.readouterr().err
+    )
     from ai_pr_review.review.fork_gate import is_trusted
 
     assert not is_trusted("OWNER", trusted)

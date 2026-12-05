@@ -54,7 +54,7 @@ def parse_trusted_associations(raw: str | None) -> tuple[str, ...]:
 
 
 def resolve_trusted_associations(raw: str | None, trust_nobody: bool) -> tuple[str, ...]:
-    """The trusted list for a run. ``AI_FORK_TRUST_NOBODY=true`` always gives an empty list.
+    """The trusted list for a run. ``AI_FORK_TRUST_NOBODY`` (any true spelling) always gives an empty list.
 
     It is a separate setting because no value of ``AI_FORK_TRUSTED_ASSOCIATIONS`` can mean "trust
     nobody" in a workflow: a workflow reads an unset variable as an empty string, so it needs a
@@ -65,8 +65,8 @@ def resolve_trusted_associations(raw: str | None, trust_nobody: bool) -> tuple[s
         return parse_trusted_associations(raw)
     if raw is not None and raw.strip():
         print(
-            "WARNING: AI_FORK_TRUST_NOBODY=true overrides AI_FORK_TRUSTED_ASSOCIATIONS; "
-            "no author is trusted.",
+            "WARNING: AI_FORK_TRUST_NOBODY is on and overrides AI_FORK_TRUSTED_ASSOCIATIONS. "
+            "No author is trusted.",
             file=sys.stderr,
         )
     return ()
