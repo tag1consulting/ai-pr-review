@@ -48,6 +48,23 @@ _LANG_EXTENSIONS: dict[str, list[str]] = {
     "java": ["java"],
     "cpp": ["cpp", "cc", "cxx", "hpp", "h"],
     "c": ["c", "h"],
+    # Extensions follow `languages.py` `_EXT_MAP`. They return the lookup that
+    # GHSA-54vm-c3rx-j87h removed for languages with no entry.
+    "kotlin": ["kt", "kts"],
+    "swift": ["swift"],
+    "csharp": ["cs"],
+    "scala": ["scala", "sbt"],
+    "terraform": ["tf", "tfvars"],
+    "yaml": ["yaml", "yml"],
+    "sql": ["sql"],
+    "lua": ["lua"],
+    "perl": ["pl", "pm"],
+}
+
+# Languages whose files are found by name, not by extension. A glob without a
+# slash matches the base name, and the fixed excludes still drop hidden paths.
+_LANG_NAME_GLOBS: dict[str, list[str]] = {
+    "dockerfile": ["Dockerfile", "Dockerfile.*", "*.Dockerfile", "*.dockerfile"],
 }
 
 
@@ -189,10 +206,10 @@ def _glob_patterns(language: str) -> list[str]:
 
     An empty result means no search runs, never an unrestricted search.
     """
-    exts = _LANG_EXTENSIONS.get(language.lower(), [])
-    if not exts:
-        return []
-    return [f"--glob=*.{ext}" for ext in exts]
+    key = language.lower()
+    globs = [f"--glob=*.{ext}" for ext in _LANG_EXTENSIONS.get(key, [])]
+    globs.extend(f"--glob={name}" for name in _LANG_NAME_GLOBS.get(key, []))
+    return globs
 
 
 # Fixed excludes. They come after the include globs, and in ripgrep a later glob wins,

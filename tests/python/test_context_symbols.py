@@ -237,3 +237,48 @@ def test_lookup_definitions_returns_definitions(tmp_path: Path) -> None:
 def test_lookup_definitions_empty_refs_returns_empty(tmp_path: Path) -> None:
     _reset_cache()
     assert lookup_definitions([], tmp_path, []) == []
+
+
+# ---------------------------------------------------------------------------
+# Languages that had no glob after GHSA-54vm-c3rx-j87h
+# ---------------------------------------------------------------------------
+
+_RESTORED = [
+    ("kotlin", "Svc.kt"), ("kotlin", "build.kts"), ("swift", "Svc.swift"),
+    ("csharp", "Svc.cs"), ("scala", "Svc.scala"), ("scala", "build.sbt"),
+    ("terraform", "main.tf"), ("terraform", "vars.tfvars"),
+    ("yaml", "ci.yaml"), ("yaml", "ci.yml"), ("sql", "q.sql"), ("lua", "m.lua"),
+    ("perl", "m.pl"), ("perl", "M.pm"),
+    ("dockerfile", "Dockerfile"), ("dockerfile", "Dockerfile.prod"),
+    ("dockerfile", "app.Dockerfile"),
+]
+
+
+@pytest.mark.parametrize(("language", "name"), _RESTORED)
+def test_lookup_finds_a_definition_in_a_restored_language(
+    tmp_path: Path, language: str, name: str
+) -> None:
+    if shutil.which("rg") is None:
+        pytest.skip("ripgrep not installed")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / name).write_text("restored_symbol = 1\n")
+    (repo / "notes.txt").write_text("restored_symbol = 2\n")
+    _reset_cache()
+    found = lookup_definitions([_sym("restored_symbol")], repo, [], language=language)
+    assert {d.file for d in found} == {name}
+
+
+@pytest.mark.parametrize("language", ["c++", "xyzzy", ""])
+def test_a_language_with_no_entry_still_runs_no_search(language: str) -> None:
+    assert _glob_patterns(language) == []
+
+
+def test_dockerfile_glob_never_matches_a_hidden_file(tmp_path: Path) -> None:
+    if shutil.which("rg") is None:
+        pytest.skip("ripgrep not installed")
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "Dockerfile").write_text("restored_symbol = 1\n")
+    _reset_cache()
+    assert lookup_definitions([_sym("restored_symbol")], repo, [], language="dockerfile") == []
