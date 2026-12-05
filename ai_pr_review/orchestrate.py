@@ -524,11 +524,16 @@ async def run_review(
     # are invariant under mypy. Wrap to satisfy the type checker.
     # GHSA-r6qw-75pj-xmjm: earlier open High/Critical findings also block
     # APPROVE, so a clean incremental run cannot approve over them.
-    prior_blockers = drop_rereviewed(
-        _load_prior_blockers(provider),
-        StaleScope.from_diff(diff.diff_text, full=not cfg.is_incremental),
-        [(f.file, f.line) for f in kept if f.line is not None],
-    )
+    # A blocker clears on re-review only when every agent gave readable output.
+    # Re-reports come from the findings before the confidence, suppression and
+    # judge steps, so a weak or suppressed re-report still keeps the blocker.
+    prior_blockers = _load_prior_blockers(provider)
+    if not failures:
+        prior_blockers = drop_rereviewed(
+            prior_blockers,
+            StaleScope.from_diff(diff.diff_text, full=not cfg.is_incremental),
+            [(f.file, f.line) for f in raw_findings if f.line is not None],
+        )
     outcome = cap_review_outcome(
         classify_review_outcome(
             [_AsFindingLike(f) for f in kept],

@@ -247,7 +247,11 @@ def collect_prior_blockers(
             continue
         first_fp = sorted(cand.fingerprints)[0] if cand.fingerprints else None
         location = cand.location
-        path, line = fingerprint_location(first_fp) if first_fp else ("", None)
+        # Path and line only when every fingerprint of the finding agrees. An
+        # older name of the finding may point at another line, and then no
+        # re-review can say the finding is gone.
+        spots = {fingerprint_location(fp) for fp in cand.fingerprints}
+        path, line = next(iter(spots)) if len(spots) == 1 else ("", None)
         if not location and first_fp:
             location = f"{path}:{line}" if path and line is not None else path
         result.append(PriorBlocker(
@@ -272,27 +276,34 @@ def drop_rereviewed(
     scope: StaleScope,
     current: Iterable[tuple[str, int]],
 ) -> PriorBlockers:
-    """Drop each blocker that this run re-reviewed and did not report again.
+    """Drop each blocker that a full review re-reviewed and did not report again.
 
-    Only for a provider with `clears_on_rereview`. A blocker clears when its
-    file and line are in `scope` and no `current` finding `(file, line)` lies
-    within `_REREPORT_WINDOW` lines of it. A blocker with no path or line, and
-    an unknown state, stay. The model can miss a real finding on a re-review.
-    That is the cost of having no verdict command, and the notice says so.
+    Only for a provider with `clears_on_rereview`, and only when `scope.full`
+    is true. An incremental run never clears a blocker: the stored line comes
+    from an earlier commit and is not mapped through later diffs, so an added
+    line with the same number can be unrelated code.
+
+    A blocker clears when its file is in the reviewed diff and no `current`
+    finding `(file, line)` lies within `_REREPORT_WINDOW` lines of it. The
+    caller passes every finding before the confidence, suppression and judge
+    steps. A blocker with no single path and line, and an unknown state,
+    stay. The model can miss a real finding on a re-review. That is the cost
+    of having no verdict command, and the docs say so.
     """
     if not prior.known or not prior.clears_on_rereview or not prior.blockers:
+        return prior
+    if not scope.full:
         return prior
     reported = list(current)
     kept: list[PriorBlocker] = []
     for b in prior.blockers:
-        if not b.path or b.line is None:
+        if not b.path or b.line is None or b.path not in scope.files:
             kept.append(b)
             continue
-        reviewed = scope.touches(b.path, [b.line], outdated=False)
         again = any(
             f == b.path and abs(n - b.line) <= _REREPORT_WINDOW for f, n in reported
         )
-        if not reviewed or again:
+        if again:
             kept.append(b)
     return PriorBlockers(
         blockers=tuple(kept), known=True, hint=prior.hint,

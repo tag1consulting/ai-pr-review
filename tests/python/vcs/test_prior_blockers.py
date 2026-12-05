@@ -319,20 +319,35 @@ def test_bitbucket_without_verdicts_clears_on_rereview_and_carries_path_and_line
     off = _bitbucket([_bb_summary(body)], verdicts=False).prior_blocking_findings()
     assert off.clears_on_rereview is True
     assert [(b.path, b.line) for b in off.blockers] == [("app/db.py", 10)]
-    assert "does not report it again" in off.hint
+    assert "full review" in off.hint
     on = _bitbucket([_bb_summary(body)], verdicts=True).prior_blocking_findings()
     assert on.clears_on_rereview is False
 
 
-def test_drop_rereviewed_keeps_unknown_state_and_other_providers() -> None:
+def test_drop_rereviewed_clears_only_on_a_full_run() -> None:
     from ai_pr_review.vcs._blockers import drop_rereviewed
 
-    scope = StaleScope.from_diff(_DIFF_DB, full=False)
+    full = StaleScope.from_diff(_DIFF_DB, full=True)
+    inc = StaleScope.from_diff(_DIFF_DB, full=False)
     blocker = PriorBlocker(severity="High", finding_id=1, path="app/db.py", line=10)
-    assert drop_rereviewed(PriorBlockers.unknown(), scope, []).known is False
+    assert drop_rereviewed(PriorBlockers.unknown(), full, []).known is False
     keep = PriorBlockers(blockers=(blocker,), clears_on_rereview=False)
-    assert drop_rereviewed(keep, scope, []).blockers == (blocker,)
+    assert drop_rereviewed(keep, full, []).blockers == (blocker,)
     clear = PriorBlockers(blockers=(blocker,), clears_on_rereview=True)
-    assert drop_rereviewed(clear, scope, []).blockers == ()
-    assert drop_rereviewed(clear, scope, [("app/db.py", 13)]).blockers == (blocker,)
-    assert drop_rereviewed(clear, scope, [("app/db.py", 14)]).blockers == ()
+    assert drop_rereviewed(clear, full, []).blockers == ()
+    assert drop_rereviewed(clear, inc, []).blockers == (blocker,)
+    assert drop_rereviewed(clear, full, [("app/db.py", 13)]).blockers == (blocker,)
+    assert drop_rereviewed(clear, full, [("app/db.py", 14)]).blockers == ()
+    other = StaleScope.from_diff(_DIFF_README, full=True)
+    assert drop_rereviewed(clear, other, []).blockers == (blocker,)
+
+
+def test_fingerprints_that_disagree_on_the_location_never_clear() -> None:
+    old_fp = "security-reviewer|app/db.py|40|aaaaaaaaaaaa"
+    new_fp = fingerprint(_CRIT)
+    out = collect_prior_blockers(
+        body_items=[(1, "Critical")], fingerprint_items=[(old_fp, "Critical")],
+        verdicts={}, id_map={new_fp: 1, old_fp: 1},
+    )
+    assert len(out) == 1
+    assert (out[0].path, out[0].line) == ("", None)
