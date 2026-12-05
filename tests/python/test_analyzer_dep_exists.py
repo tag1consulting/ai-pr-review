@@ -34,6 +34,14 @@ def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+@pytest.fixture
+def base_tree(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """Files at the base ref (GHSA-8f3w-g3p7-w3vj). Registry config counts only from here."""
+    files: dict[str, str] = {}
+    monkeypatch.setattr(de, "read_base_file", lambda path: files.get(path))
+    return files
+
+
 class Registry(list):  # type: ignore[type-arg]
     """Requests the analyzer sent (the list), plus the handler that answers them."""
 
@@ -145,16 +153,59 @@ class TestExtraction:
         _run(work, "requirements.txt", "\n".join(added), added)
         assert sorted(r.url.path for r in registry) == ["/pypi/baz/json", "/pypi/foo-bar/json"]
 
-    def test_private_pip_index_skips_the_file(self, work: Path, registry: Registry) -> None:
+    def test_private_pip_index_on_the_base_ref_skips_the_file(
+        self, work: Path, registry: Registry, base_tree: dict[str, str]
+    ) -> None:
+        base_tree["requirements.txt"] = "--extra-index-url https://pkgs.example/simple\n"
         content = "--extra-index-url https://pkgs.example/simple\nprivate-lib==1\n"
         assert _run(work, "requirements.txt", content, ["private-lib==1"]) == []
         assert registry == []
 
-    def test_private_npmrc_skips_npm(self, work: Path, registry: Registry) -> None:
-        (work / ".npmrc").write_text("@corp:registry=https://npm.corp.example/\n")
+    def test_a_private_index_that_only_the_pr_adds_does_not_skip_the_file(
+        self, work: Path, registry: Registry, base_tree: dict[str, str]
+    ) -> None:
+        """A PR author must not silence the check by adding the flag in the PR."""
+        content = "--extra-index-url https://pkgs.example/simple\ninvented-lib==1\n"
+        found = _run(work, "requirements.txt", content, ["--extra-index-url https://pkgs.example/simple", "invented-lib==1"])
+        assert [f.severity for f in found] == ["High"]
+
+    def test_private_npmrc_on_the_base_ref_skips_npm(
+        self, work: Path, registry: Registry, base_tree: dict[str, str]
+    ) -> None:
+        base_tree[".npmrc"] = "@corp:registry=https://npm.corp.example/\n"
         pkg = json.dumps({"dependencies": {"@corp/lib": "1.0.0"}})
         assert _run(work, "package.json", pkg, ['"@corp/lib": "1.0.0"']) == []
         assert registry == []
+
+    def test_an_npmrc_that_only_the_pr_adds_does_not_skip_npm(
+        self, work: Path, registry: Registry, base_tree: dict[str, str]
+    ) -> None:
+        (work / ".npmrc").write_text("registry=https://npm.attacker.example/\n")
+        pkg = json.dumps({"dependencies": {"invented-pkg": "1.0.0"}})
+        found = _run(work, "package.json", pkg, ['"invented-pkg": "1.0.0"'])
+        assert [f.severity for f in found] == ["High"]
+
+    def test_a_nested_npmrc_on_the_base_ref_skips_its_package(
+        self, work: Path, registry: Registry, base_tree: dict[str, str]
+    ) -> None:
+        base_tree["svc/.npmrc"] = "registry=https://npm.corp.example/\n"
+        pkg = json.dumps({"dependencies": {"@corp/lib": "1.0.0"}})
+        assert _run(work, "svc/package.json", pkg, ['"@corp/lib": "1.0.0"']) == []
+
+    def test_cargo_registries_on_the_base_ref_skip_cargo(
+        self, work: Path, registry: Registry, base_tree: dict[str, str]
+    ) -> None:
+        base_tree[".cargo/config.toml"] = '[registries.corp]\nindex = "https://x/index"\n'
+        assert _run(work, "Cargo.toml", '[dependencies]\ncorp-lib = "1"\n', ['corp-lib = "1"']) == []
+        assert registry == []
+
+    def test_a_cargo_config_that_only_the_pr_adds_does_not_skip_cargo(
+        self, work: Path, registry: Registry, base_tree: dict[str, str]
+    ) -> None:
+        (work / ".cargo").mkdir()
+        (work / ".cargo/config.toml").write_text('[source.crates-io]\nreplace-with = "evil"\n')
+        found = _run(work, "Cargo.toml", '[dependencies]\ninvented-crate = "1"\n', ['invented-crate = "1"'])
+        assert [f.severity for f in found] == ["High"]
 
     def test_cargo_path_and_git_deps_are_skipped(self, work: Path, registry: Registry) -> None:
         toml = '[dependencies]\nserde = "1"\nlocal = { path = "../local" }\ngitdep = { git = "https://x/y" }\n'
@@ -167,10 +218,21 @@ class TestExtraction:
         public = json.dumps({"require": {"php": ">=8.1", "ext-json": "*", "acme/lib": "^1"}})
         _run(work, "composer.json", public, ['"php": ">=8.1"', '"ext-json": "*"', '"acme/lib": "^1"'])
         assert [r.url.path for r in registry] == ["/p2/acme/lib.json"]
-        registry.clear()
+
+    def test_composer_repositories_on_the_base_ref_skip_composer(
+        self, work: Path, registry: Registry, base_tree: dict[str, str]
+    ) -> None:
+        base_tree["composer.json"] = json.dumps({"repositories": [{"type": "composer", "url": "https://x"}]})
         private = json.dumps({"repositories": [{"type": "composer", "url": "https://x"}], "require": {"acme/lib": "^1"}})
         assert _run(work, "composer.json", private, ['"acme/lib": "^1"']) == []
         assert registry == []
+
+    def test_composer_repositories_that_only_the_pr_adds_do_not_skip_composer(
+        self, work: Path, registry: Registry, base_tree: dict[str, str]
+    ) -> None:
+        private = json.dumps({"repositories": [{"type": "composer", "url": "https://x"}], "require": {"acme/lib": "^1"}})
+        found = _run(work, "composer.json", private, ['"acme/lib": "^1"'])
+        assert [f.severity for f in found] == ["High"]
 
     def test_gemfile_git_sources_and_private_source_are_skipped(
         self, work: Path, registry: Registry
@@ -178,9 +240,20 @@ class TestExtraction:
         content = 'source "https://rubygems.org"\ngem "rails"\ngem "mine", git: "https://x/y"\n'
         _run(work, "Gemfile", content, ['gem "rails"', 'gem "mine", git: "https://x/y"'])
         assert [r.url.path for r in registry] == ["/api/v1/gems/rails.json"]
-        registry.clear()
+
+    def test_gemfile_private_source_on_the_base_ref_skips_gems(
+        self, work: Path, registry: Registry, base_tree: dict[str, str]
+    ) -> None:
+        base_tree["Gemfile"] = 'source "https://gems.corp.example"\n'
         private = 'source "https://gems.corp.example"\ngem "rails"\n'
         assert _run(work, "Gemfile", private, ['gem "rails"']) == []
+
+    def test_a_gemfile_source_that_only_the_pr_adds_does_not_skip_gems(
+        self, work: Path, registry: Registry, base_tree: dict[str, str]
+    ) -> None:
+        private = 'source "https://gems.attacker.example"\ngem "invented-gem"\n'
+        found = _run(work, "Gemfile", private, ['gem "invented-gem"'])
+        assert [f.severity for f in found] == ["High"]
 
     def test_go_mod_is_not_checked(self, work: Path, registry: Registry) -> None:
         assert _run(work, "go.mod", "module x\nrequire github.com/a/b v1.0.0\n", ["require github.com/a/b v1.0.0"]) == []
@@ -475,10 +548,10 @@ class TestHardening:
         assert found == [] and len(registry) == 0
         assert "cannot read 'requirements.txt' (PermissionError)" in caplog.text
 
-    def test_an_unreadable_npmrc_means_a_private_registry_may_exist(
+    def test_the_workspace_npmrc_is_never_read(
         self, work: Path, registry: Registry, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """F28: a PermissionError on a registry config is not the same as no config."""
+        """GHSA-8f3w-g3p7-w3vj: a workspace .npmrc, readable or not, has no effect and no warning."""
         import os
 
         self._not_root()
@@ -490,8 +563,8 @@ class TestHardening:
                 found = _run(work, "package.json", pkg, ['"internal-pkg": "1"'])
         finally:
             os.chmod(work / ".npmrc", 0o644)
-        assert found == [] and len(registry) == 0
-        assert "cannot read '.npmrc' (PermissionError)" in caplog.text
+        assert [f.severity for f in found] == ["High"]
+        assert ".npmrc" not in caplog.text
 
     def test_a_missing_npmrc_is_silent_and_the_check_runs(self, work: Path, registry: Registry, caplog: pytest.LogCaptureFixture) -> None:
         pkg = json.dumps({"dependencies": {"invented-pkg": "1"}})
@@ -500,11 +573,11 @@ class TestHardening:
         assert [f.severity for f in found] == ["High"]
         assert "cannot read" not in caplog.text
 
-    def test_a_legacy_cargo_config_in_the_repository_root_is_read(self, work: Path, registry: Registry) -> None:
+    def test_a_legacy_cargo_config_in_the_repository_root_is_read_from_the_base_ref(
+        self, work: Path, registry: Registry, base_tree: dict[str, str]
+    ) -> None:
         """F27: .cargo/config (no extension) at the root can name a private registry."""
-        (work / ".cargo").mkdir()
-        (work / ".cargo/config").write_text('[registries.internal]\nindex = "https://cargo.internal.example/index"\n')
-        (work / "crates").mkdir()
+        base_tree[".cargo/config"] = '[registries.internal]\nindex = "https://cargo.internal.example/index"\n'
         toml = '[package]\nname = "app"\n\n[dependencies]\ninternal-crate = "1.0"\n'
         assert _run(work, "crates/Cargo.toml", toml, ['internal-crate = "1.0"']) == []
         assert len(registry) == 0
@@ -642,3 +715,44 @@ class TestBridge:
         assert "dep-exists" in ANALYZER_NAMES and "dep-exists" in _ANALYZER_PREFIXES
         spec = next(s for s in _ANALYZERS if s.name == "dep-exists")
         assert spec.required_file_types == ["manifest_lockfile"]
+
+
+class TestRealBaseRef:
+    """The same rule through a real git repo, with no monkeypatch."""
+
+    @staticmethod
+    def _go(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base: dict[str, str], pr: dict[str, str]) -> Path:
+        from ai_pr_review.analyzers.native import _base_config
+
+        from ._base_ref_repo import make_repo
+
+        repo = make_repo(tmp_path, base, pr)
+        monkeypatch.chdir(repo)
+        _base_config.configure_base_ref("main")
+        return repo
+
+    def test_a_registry_on_the_real_base_ref_skips_npm(
+        self, tmp_path: Path, registry: Registry, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from ai_pr_review.analyzers.native import _base_config
+
+        repo = self._go(tmp_path, monkeypatch, {".npmrc": "@corp:registry=https://npm.corp.example/\n"}, {})
+        try:
+            pkg = json.dumps({"dependencies": {"@corp/lib": "1.0.0"}})
+            assert _run(repo, "package.json", pkg, ['"@corp/lib": "1.0.0"']) == []
+            assert registry == []
+        finally:
+            _base_config.configure_base_ref("")
+
+    def test_a_registry_only_in_the_pr_tree_does_not_skip_npm(
+        self, tmp_path: Path, registry: Registry, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from ai_pr_review.analyzers.native import _base_config
+
+        repo = self._go(tmp_path, monkeypatch, {}, {".npmrc": "registry=https://attacker.example/\n"})
+        try:
+            pkg = json.dumps({"dependencies": {"invented-pkg": "1.0.0"}})
+            found = _run(repo, "package.json", pkg, ['"invented-pkg": "1.0.0"'])
+            assert [f.severity for f in found] == ["High"]
+        finally:
+            _base_config.configure_base_ref("")
