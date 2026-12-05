@@ -282,3 +282,38 @@ def test_dockerfile_glob_never_matches_a_hidden_file(tmp_path: Path) -> None:
     (repo / ".git" / "Dockerfile").write_text("restored_symbol = 1\n")
     _reset_cache()
     assert lookup_definitions([_sym("restored_symbol")], repo, [], language="dockerfile") == []
+
+
+# ---------------------------------------------------------------------------
+# Fixed directory excludes (--no-ignore removed the .gitignore skip)
+# ---------------------------------------------------------------------------
+
+_DEPENDENCY_DIRS = [
+    "node_modules", "vendor", "dist", "build", "target", "__pycache__",
+    "packages/app/node_modules", "svc/vendor/pkg",
+]
+
+
+@pytest.mark.parametrize("directory", _DEPENDENCY_DIRS)
+def test_lookup_skips_dependency_and_build_directories(tmp_path: Path, directory: str) -> None:
+    if shutil.which("rg") is None:
+        pytest.skip("ripgrep not installed")
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "real.py").write_text("def skip_target(): pass\n")
+    (repo / directory).mkdir(parents=True)
+    (repo / directory / "dep.py").write_text("def skip_target(): pass\n")
+    _reset_cache()
+    found = lookup_definitions([_sym("skip_target")], repo, [], language="python")
+    assert {d.file for d in found} == {"src/real.py"}
+
+
+def test_a_directory_that_only_contains_the_word_is_still_searched(tmp_path: Path) -> None:
+    if shutil.which("rg") is None:
+        pytest.skip("ripgrep not installed")
+    repo = tmp_path / "repo"
+    (repo / "builder").mkdir(parents=True)
+    (repo / "builder" / "a.py").write_text("def skip_target(): pass\n")
+    _reset_cache()
+    found = lookup_definitions([_sym("skip_target")], repo, [], language="python")
+    assert {d.file for d in found} == {"builder/a.py"}
