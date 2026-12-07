@@ -365,3 +365,84 @@ def test_drop_rereviewed_keeps_a_blocker_whose_code_moved_to_another_line() -> N
     blocker = PriorBlocker(severity="High", finding_id=1, path="app/db.py", line=10)
     clear = PriorBlockers(blockers=(blocker,), clears_on_rereview=True)
     assert drop_rereviewed(clear, scope, [("app/db.py", 120)]).blockers == (blocker,)
+
+
+# --- Bitbucket: blockers survive a run that could not read them ----------------
+
+
+class _BbStore:
+    """One bot summary comment that GET lists and PUT or POST replaces."""
+
+    def __init__(self, raw: str) -> None:
+        self.raw = raw
+
+    def handler(self, req: httpx.Request) -> httpx.Response:
+        import json as _json
+
+        path = req.url.path.rstrip("/")
+        if req.method == "GET" and path.endswith("/user"):
+            return httpx.Response(200, json={"account_id": _BB_BOT})
+        if req.method == "GET" and path.endswith("/comments"):
+            return httpx.Response(200, json={"values": [
+                {"id": 1, "content": {"raw": self.raw}, "user": {"account_id": _BB_BOT}}]})
+        if req.method in ("PUT", "POST") and "/comments" in path:
+            self.raw = _json.loads(req.content)["content"]["raw"]
+            return httpx.Response(200, json={"id": 1})
+        return httpx.Response(200, json={})
+
+
+def _bb_run(store: _BbStore, usage_warning: str, *, verdicts: bool = False) -> BitbucketProvider:
+    from ai_pr_review.vcs.protocol import DiffContext
+
+    cfg = BitbucketConfig(workspace="ws", repo_slug="repo", pr_id=7, email="x@y",
+                          api_token="t", verdicts=verdicts)
+    prov = BitbucketProvider(config=cfg, client=_client(store.handler, "https://api.bitbucket.org/2.0"))
+    head = "a" * 40
+    summary = prov.post_summary("## AI Review\n\nwalkthrough", head)
+    assert summary.ok, summary.error
+    result = prov.post_findings([], DiffContext(diff_text=_DIFF_DB, head_sha=head), event="COMMENT",
+                                usage_warning=usage_warning)
+    assert result.ok, result.error
+    return prov
+
+
+def test_bitbucket_blockers_survive_a_run_that_could_not_read_them() -> None:
+    from ai_pr_review.vcs._blockers import UNKNOWN_NOTICE
+
+    notice = render_notice(PriorBlockers(blockers=(PriorBlocker(severity="High", finding_id=5),)))
+    store = _BbStore(_bb_summary("## AI Review\n\n" + notice)["content"]["raw"])
+    _bb_run(store, notice)  # a run that read them and still has the blocker
+    _bb_run(store, UNKNOWN_NOTICE)  # a run that could not read them
+    # The next run reads first, before it posts anything.
+    cfg = BitbucketConfig(workspace="ws", repo_slug="repo", pr_id=7, email="x@y", api_token="t",
+                          verdicts=False)
+    after = BitbucketProvider(
+        config=cfg, client=_client(store.handler, "https://api.bitbucket.org/2.0")
+    ).prior_blocking_findings()
+    assert after.known is True
+    assert [(b.label, b.severity) for b in after.blockers] == [("F5", "High")]
+
+
+def test_bitbucket_blockers_clear_when_a_run_reports_none() -> None:
+    notice = render_notice(PriorBlockers(blockers=(PriorBlocker(severity="High", finding_id=5),)))
+    store = _BbStore(_bb_summary("## AI Review\n\n" + notice)["content"]["raw"])
+    _bb_run(store, notice)
+    _bb_run(store, "")  # the run found nothing open, so it writes no notice and no marker
+    assert _bb_run(store, "").prior_blocking_findings().blockers == ()
+
+
+def test_bitbucket_blockers_marker_ignores_a_forged_shape() -> None:
+    import base64
+    import json as _json
+
+    from ai_pr_review.vcs.marker import (
+        BLOCKERS_MARKER_HIDDEN_PREFIX,
+        build_blockers_marker,
+        extract_blockers,
+    )
+
+    assert extract_blockers(build_blockers_marker([(3, "High"), (1, "Critical")])) == (
+        (1, "Critical"), (3, "High"))
+    bad = base64.b64encode(_json.dumps([[1, "Low"], ["x", "High"], [2], [True, "High"], 7]).encode()).decode()
+    assert extract_blockers(f"{BLOCKERS_MARKER_HIDDEN_PREFIX}{bad})") == ()
+    assert extract_blockers(f"{BLOCKERS_MARKER_HIDDEN_PREFIX}!!!)") == ()

@@ -780,6 +780,58 @@ def upsert_acks_marker(body: str, ids: Sequence[int]) -> str:
     return f"{body}{separator}{new_marker}"
 
 
+# Bitbucket-only marker for the earlier High and Critical blockers
+# (GHSA-r6qw-75pj-xmjm). The visible notice line carries them too, but a run
+# that cannot read its earlier state replaces that line, and the notice can be
+# dropped when the body is too large. This marker has its own size reserve and
+# is carried forward untouched when the state is unknown. Always hidden form.
+BLOCKERS_MARKER_HIDDEN_PREFIX: Final[str] = "[//]: # (ai-pr-review-blockers:"
+_BLOCKERS_MARKER_HIDDEN_RE = re.compile(
+    HIDDEN_MARKER_OPENER_RE.pattern + r"ai-pr-review-blockers:([A-Za-z0-9+/=]+)\)"
+)
+_MAX_BLOCKER_ENTRIES: Final[int] = 100
+_BLOCKER_SEVERITIES: Final[frozenset[str]] = frozenset({"Critical", "High"})
+
+
+def build_blockers_marker(items: Sequence[tuple[int, str]]) -> str:
+    """Produce the hidden marker that carries `(finding_id, severity)` pairs.
+
+    Sorted by id and capped at `_MAX_BLOCKER_ENTRIES`, so the size stays bounded.
+    """
+    capped = sorted({(i, sev) for i, sev in items})[:_MAX_BLOCKER_ENTRIES]
+    payload = json.dumps([[i, sev] for i, sev in capped], separators=(",", ":"))
+    encoded = base64.b64encode(payload.encode("utf-8")).decode("ascii")
+    return f"{BLOCKERS_MARKER_HIDDEN_PREFIX}{encoded})"
+
+
+def extract_blockers(body: str) -> tuple[tuple[int, str], ...]:
+    """Read the `(finding_id, severity)` pairs from a body.
+
+    Empty when there is no marker, or when it is corrupt (logged). The last
+    marker in the body wins, like the other markers. An entry with another
+    shape or a severity below High is dropped.
+    """
+    match = _last_match_across_forms(body, _BLOCKERS_MARKER_HIDDEN_RE)
+    if not match:
+        return ()
+    try:
+        data = json.loads(base64.b64decode(match.group(1), validate=True).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        _log.warning("ai-pr-review: blockers marker present but undecodable: %s", exc)
+        return ()
+    if not isinstance(data, list):
+        return ()
+    out: list[tuple[int, str]] = []
+    for entry in data:
+        if (
+            isinstance(entry, list) and len(entry) == 2
+            and isinstance(entry[0], int) and not isinstance(entry[0], bool)
+            and entry[1] in _BLOCKER_SEVERITIES
+        ):
+            out.append((entry[0], entry[1]))
+    return tuple(out)
+
+
 # Per-inline-comment metadata marker (canonical-review reuse, read side).
 # Embeds a finding's exact fingerprint(), category, and severity directly on
 # its own inline comment so a later run can classify against it (exact

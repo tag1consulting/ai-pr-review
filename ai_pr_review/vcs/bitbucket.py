@@ -44,6 +44,7 @@ from ai_pr_review.markdown_sections import strip_walkthrough_section
 from ai_pr_review.vcs._bitbucket_owners import load_verdict_owners
 from ai_pr_review.vcs._bitbucket_verdicts import apply_pending_verdicts
 from ai_pr_review.vcs._blockers import (
+    UNKNOWN_NOTICE,
     PriorBlockers,
     StaleScope,
     collect_prior_blockers,
@@ -81,11 +82,13 @@ from ai_pr_review.vcs.marker import (
     append_inline_marker,
     append_skip_marker,
     build_acks_marker,
+    build_blockers_marker,
     build_id_map_marker,
     build_summary_marker,
     build_usage_block,
     build_verdicts_marker,
     extract_acks,
+    extract_blockers,
     extract_id_map,
     extract_summary_sha,
     extract_verdicts,
@@ -1252,6 +1255,19 @@ class BitbucketProvider:
             acks_marker = ""
             acks_marker_reserve = 0
 
+        # GHSA-r6qw-75pj-xmjm: keep the earlier blockers in a hidden marker with
+        # its own reserve. When this run could not read them, carry the last
+        # known set forward unchanged. The visible notice cannot do this alone:
+        # the unknown notice replaces it, and a body that is too large drops it.
+        if UNKNOWN_NOTICE in usage_warning:
+            blocker_items = extract_blockers(existing_body)
+        else:
+            blocker_items = tuple(scan_body(usage_warning))
+        blockers_marker = build_blockers_marker(blocker_items) if blocker_items else ""
+        blockers_marker_reserve = len(blockers_marker.encode("utf-8")) + 2 if blockers_marker else 0
+        # Counted with the acks reserve, so every later size sum includes it.
+        acks_marker_reserve += blockers_marker_reserve
+
         # Reserve room for the usage block too, and append it after
         # truncation rather than embedding it in `body` beforehand (#728) --
         # findings_block alone can exceed the entire byte budget (a real
@@ -1368,6 +1384,8 @@ class BitbucketProvider:
             body += _hidden_marker_separator(body) + verdicts_marker
         if acks_marker:
             body += _hidden_marker_separator(body) + acks_marker
+        if blockers_marker:
+            body += _hidden_marker_separator(body) + blockers_marker
 
         resp = self.client.request(
             "PUT", self._comment_url(keep_id), json_body={"content": {"raw": body}}
@@ -1507,7 +1525,7 @@ class BitbucketProvider:
         body = _comment_body(comments[0])
         return PriorBlockers(
             blockers=collect_prior_blockers(
-                body_items=scan_body(body),
+                body_items=[*scan_body(body), *extract_blockers(body)],
                 verdicts=extract_verdicts(body),
                 id_map=extract_id_map(body),
             ),
@@ -2016,9 +2034,15 @@ def _post_summary_impl(
         prior_id_map = extract_id_map(prior_body)
         prior_verdicts = extract_verdicts(prior_body)
         prior_acks = extract_acks(prior_body)
+        prior_blockers = extract_blockers(prior_body)
 
         def _carry(id_map_to_carry: dict[str, int]) -> str:
             carried = ""
+            if prior_blockers:
+                # First, so no size fallback drops the blocker state.
+                carried += _hidden_marker_separator(
+                    body + carried
+                ) + build_blockers_marker(prior_blockers)
             if id_map_to_carry:
                 carried += _hidden_marker_separator(
                     body + carried
