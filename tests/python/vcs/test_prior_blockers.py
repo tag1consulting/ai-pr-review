@@ -337,7 +337,10 @@ def test_drop_rereviewed_clears_only_on_a_full_run() -> None:
     assert drop_rereviewed(clear, full, []).blockers == ()
     assert drop_rereviewed(clear, inc, []).blockers == (blocker,)
     assert drop_rereviewed(clear, full, [("app/db.py", 13)]).blockers == (blocker,)
-    assert drop_rereviewed(clear, full, [("app/db.py", 14)]).blockers == ()
+    # The stored line is from an earlier commit, so a finding anywhere in the file keeps it.
+    assert drop_rereviewed(clear, full, [("app/db.py", 14)]).blockers == (blocker,)
+    assert drop_rereviewed(clear, full, [("app/db.py", 200)]).blockers == (blocker,)
+    assert drop_rereviewed(clear, full, [("app/other.py", 10)]).blockers == ()
     other = StaleScope.from_diff(_DIFF_README, full=True)
     assert drop_rereviewed(clear, other, []).blockers == (blocker,)
 
@@ -351,3 +354,14 @@ def test_fingerprints_that_disagree_on_the_location_never_clear() -> None:
     )
     assert len(out) == 1
     assert (out[0].path, out[0].line) == ("", None)
+
+
+def test_drop_rereviewed_keeps_a_blocker_whose_code_moved_to_another_line() -> None:
+    # The finding at line 10 was reported again at line 120 after edits above it.
+    # The old line number says nothing, so the file-level match keeps the blocker.
+    from ai_pr_review.vcs._blockers import drop_rereviewed
+
+    scope = StaleScope.from_diff(_DIFF_DB, full=True)
+    blocker = PriorBlocker(severity="High", finding_id=1, path="app/db.py", line=10)
+    clear = PriorBlockers(blockers=(blocker,), clears_on_rereview=True)
+    assert drop_rereviewed(clear, scope, [("app/db.py", 120)]).blockers == (blocker,)

@@ -266,11 +266,6 @@ def collect_prior_blockers(
     return tuple(result)
 
 
-# A finding keeps its identity across small edits: the same match window
-# that `_canonical.classify` uses for a thread.
-_REREPORT_WINDOW = 3
-
-
 def drop_rereviewed(
     prior: PriorBlockers,
     scope: StaleScope,
@@ -284,10 +279,11 @@ def drop_rereviewed(
     line with the same number can be unrelated code.
 
     A blocker clears when its file is in the reviewed diff and no `current`
-    finding `(file, line)` lies within `_REREPORT_WINDOW` lines of it. The
-    caller passes every finding before the confidence, suppression and judge
-    steps. A blocker with no single path and line, and an unknown state,
-    stay. The model can miss a real finding on a re-review. That is the cost
+    finding is in that file. The stored line comes from an earlier commit and
+    later edits can move the code, so a nearby line number does not say that the
+    finding is gone. Any finding in the same file keeps the blocker. The caller
+    passes every finding before the confidence, suppression and judge steps.
+    A blocker with no single path and line, and an unknown state, stay. The model can miss a real finding on a re-review. That is the cost
     of having no verdict command, and the docs say so.
     """
     if not prior.known or not prior.clears_on_rereview or not prior.blockers:
@@ -300,10 +296,7 @@ def drop_rereviewed(
         if not b.path or b.line is None or b.path not in scope.files:
             kept.append(b)
             continue
-        again = any(
-            f == b.path and abs(n - b.line) <= _REREPORT_WINDOW for f, n in reported
-        )
-        if again:
+        if any(f == b.path for f, _n in reported):
             kept.append(b)
     return PriorBlockers(
         blockers=tuple(kept), known=True, hint=prior.hint,
