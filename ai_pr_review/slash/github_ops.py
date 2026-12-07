@@ -312,15 +312,37 @@ def _inline_feedback_context(
     )
 
 
+_AUTHOR_VERDICT_NOTE = (
+    " The pull request author cannot clear a finding on their own pull request,"
+    " so no verdict was recorded and the finding stays open."
+)
+
+
+def _author_may_not_clear(provider: GitHubProvider, actor: str) -> bool:
+    """True when the actor is the pull request author, or when the author cannot be read.
+
+    A verdict in the review marker clears a blocking finding on every later run
+    (`CLEARING_VERDICTS`). The marker keeps no actor, so the check runs when the
+    verdict is written. Fails closed, like the approve step.
+    """
+    author = provider.get_pr_author()
+    return author is None or actor.casefold() == author.casefold()
+
+
 def _record_verdict(
     provider: GitHubProvider,
     reviews: Sequence[dict[str, Any]],
     fingerprint: str | None,
     verdict: str,
     *,
+    actor: str,
     resolved_comment_id: int | None = None,
-) -> None:
+) -> bool:
     """Best-effort: patch the canonical review's verdict marker.
+
+    Returns `False` when the actor is the pull request author (or the author
+    cannot be read): no verdict is written, and the caller tells the actor.
+    Returns `True` otherwise, including when a best-effort write failed.
 
     `resolved_comment_id`, when given, is the databaseId of the inline
     comment whose thread was just resolved by this same call — if the
@@ -377,9 +399,14 @@ def _record_verdict(
     from ai_pr_review.vcs._canonical import merge_verdicts, select_canonical
 
     if fingerprint is None:
-        return
+        return True
+    if _author_may_not_clear(provider, actor):
+        _warn_verdict_failure(
+            f"skipping '{verdict}' verdict: the actor is the pull request author or the author is unreadable"
+        )
+        return False
     if not reviews:
-        return
+        return True
     canonical = select_canonical(reviews)
     if canonical is None:
         # Every review's body is empty (e.g. the bot has only ever posted
@@ -394,7 +421,7 @@ def _record_verdict(
             f"skipping '{verdict}' verdict: no canonical review with a "
             f"non-empty body among {len(reviews)} review(s)"
         )
-        return
+        return True
     canonical_id = canonical.review_id
     verdicts = merge_verdicts(reviews)
     verdicts[fingerprint] = verdict
@@ -428,13 +455,14 @@ def _record_verdict(
         _warn_verdict_failure(
             f"failed to record '{verdict}' verdict on review {canonical_id}: {exc!r}"
         )
-        return
+        return True
     if ok:
-        return
+        return True
     _warn_verdict_failure(
         f"failed to record '{verdict}' verdict on review {canonical_id}: "
         f"HTTP {status}: {snippet}"
     )
+    return True
 
 
 def _warn_verdict_failure(message: str) -> None:
@@ -769,23 +797,26 @@ def dismiss_by_finding_id(
             # rule_id are deliberately left empty so cli.py's is_body_finding
             # check doesn't route this into the feedback-store persistence
             # path.
-            _record_verdict(provider, reviews, fingerprint, "fixed")
+            recorded = _record_verdict(provider, reviews, fingerprint, "fixed", actor=actor)
             return DismissResult(
                 reply=(
                     f"@{actor} marked **F{finding_id}** as `fixed`"
                     f"{_sha_citation(commit_sha)}. There is no review thread for a "
                     "body-level finding to resolve; it will be re-evaluated on the "
                     "next review run."
+                    + ("" if recorded else _AUTHOR_VERDICT_NOTE)
                 ),
                 acted=True,
                 active_body_ids=tuple(list_active_body_ids(bodies)),
                 errors=tuple(errors),
             )
-        _record_verdict(provider, reviews, fingerprint, "dismissed")
+        recorded = _record_verdict(provider, reviews, fingerprint, "dismissed", actor=actor)
         reply = (
             f"@{actor} marked **F{finding_id}** as `{command}`. "
             "This finding will be suppressed on future review runs."
         )
+        if not recorded:
+            reply += _AUTHOR_VERDICT_NOTE
         if is_analyzer_source(classified.source):
             reply += _ANALYZER_SUPPRESSION_HINT
         judge_verdict, corroborated, confidence = _judge_data_for_finding_id(
@@ -870,15 +901,18 @@ def dismiss_by_finding_id(
     review_dismissed = False
     pr_approved = False
     approve_refusal = ""
+    verdict_note = ""
     review_id = _thread_review_id(target_thread)
     if resolved:
-        _record_verdict(
+        if not _record_verdict(
             provider,
             reviews,
             target_fp,
             "fixed" if command == "fixed" else "dismissed",
+            actor=actor,
             resolved_comment_id=_first_comment_id(target_thread),
-        )
+        ):
+            verdict_note = _AUTHOR_VERDICT_NOTE
         # Try the PR-wide approve path FIRST: it is the sole dismisser for
         # the reviews it clears (it dismisses each CHANGES_REQUESTED review
         # itself before submitting the APPROVE). Running
@@ -953,6 +987,7 @@ def dismiss_by_finding_id(
             f"@{actor} marked **F{finding_id}** as `{command}`{sha_citation}, "
             "but could not resolve the thread; see errors."
         )
+    reply += verdict_note
     if inline_ctx.eligible and is_analyzer_source(inline_ctx.source):
         reply += _ANALYZER_SUPPRESSION_HINT
 
@@ -1133,6 +1168,7 @@ def dismiss_inline_reply(
     review_dismissed = False
     pr_approved = False
     approve_refusal = ""
+    verdict_note = ""
     target_review_id = review_id if review_id is not None else _thread_review_id(target_thread)
     if resolved:
         # Verdict recording (best-effort, see _record_verdict): this function
@@ -1176,13 +1212,15 @@ def dismiss_inline_reply(
             fingerprint = fingerprint_for_finding_id(
                 bodies_for_verdict, int(id_match.group(1))
             )
-            _record_verdict(
+            if not _record_verdict(
                 provider,
                 reviews_for_verdict,
                 fingerprint,
                 "fixed" if command == "fixed" else "dismissed",
+                actor=actor,
                 resolved_comment_id=_first_comment_id(target_thread),
-            )
+            ):
+                verdict_note = _AUTHOR_VERDICT_NOTE
         # Try the PR-wide approve path FIRST — see dismiss_by_finding_id's
         # identical ordering comment: _approve_if_pr_fully_resolved must run
         # before _dismiss_if_all_resolved, not after, or the per-review
@@ -1243,6 +1281,7 @@ def dismiss_inline_reply(
             f"@{actor} marked as `{command}`{sha_citation}, "
             "but could not resolve the thread; see errors."
         )
+    reply += verdict_note
     if inline_ctx.eligible and is_analyzer_source(inline_ctx.source):
         reply += _ANALYZER_SUPPRESSION_HINT
 

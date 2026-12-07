@@ -111,6 +111,7 @@ class _World:
         self.body = body
         self.approvals: list[dict[str, Any]] = []
         self.dismissals = 0
+        self.review_puts: list[str] = []
         self.nodes = [_inline_thread("T1", body=body, comment_db_id=77, review_db_id=41)]
 
     def handler(self, req: httpx.Request) -> httpx.Response:
@@ -134,6 +135,7 @@ class _World:
             self.state = "DISMISSED"
             return httpx.Response(200, json={})
         if req.method == "PUT" and url.endswith("/reviews/41"):
+            self.review_puts.append(_json.loads(req.content).get("body", ""))
             return httpx.Response(200, json={})
         if req.method == "POST" and url.endswith("/pulls/1/reviews"):
             self.approvals.append(_json.loads(req.content))
@@ -159,6 +161,42 @@ def test_the_pr_author_cannot_approve_their_own_pr_through_a_finding_id() -> Non
     result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="dismiss", approve_allowed=True)
     assert world.approvals == []
     assert result.pr_approved is False and result.thread_resolved is True
+
+
+_FP = "security-reviewer|api.py|10|abc123456789"
+_VERDICT_BODY = f"[High] leak\n**[F4]**\n{INLINE_MARKER}\n" + build_id_map_marker({_FP: 4})
+
+
+@pytest.mark.parametrize("command", ["dismiss", "fixed"])
+@pytest.mark.parametrize("actor", ["bob", "BOB"])
+def test_the_pr_author_verdict_is_not_recorded_through_a_finding_id(command: str, actor: str) -> None:
+    # A verdict in the marker clears the blocker on the next run, so the author must not write one.
+    world = _World(pr_author="bob", body=_VERDICT_BODY)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor=actor, command=command)
+    assert world.review_puts == []
+    assert "author" in result.reply
+
+
+@pytest.mark.parametrize("command", ["dismiss", "fixed"])
+def test_the_pr_author_verdict_is_not_recorded_through_an_inline_reply(command: str) -> None:
+    world = _World(pr_author="bob", body=_VERDICT_BODY)
+    result = dismiss_inline_reply(_provider(world.handler), 77, None, actor="bob", command=command)
+    assert world.review_puts == []
+    assert "author" in result.reply
+
+
+def test_an_unreadable_pr_author_records_no_verdict() -> None:
+    world = _World(pr_status=500, body=_VERDICT_BODY)
+    dismiss_by_finding_id(_provider(world.handler), 4, actor="alice", command="dismiss")
+    assert world.review_puts == []
+
+
+@pytest.mark.parametrize("command", ["dismiss", "fixed"])
+def test_a_verdict_from_another_user_is_recorded(command: str) -> None:
+    world = _World(pr_author="bob", body=_VERDICT_BODY)
+    dismiss_by_finding_id(_provider(world.handler), 4, actor="alice", command=command)
+    assert len(world.review_puts) == 1
+    assert _FP in world.review_puts[0]
 
 
 def test_another_member_approves_and_the_approval_is_pinned_to_the_reviewed_commit() -> None:

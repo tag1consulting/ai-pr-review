@@ -56,6 +56,10 @@ def _make_provider(
     rec = _Recorder()
 
     def _wrap(request: httpx.Request) -> httpx.Response:
+        # A verdict is recorded only for a user who is not the PR author, so the
+        # provider reads the author. Not recorded, so call assertions stay exact.
+        if request.method == "GET" and request.url.path == "/repos/o/r/pulls/1":
+            return httpx.Response(200, json={"user": {"login": "pr-author"}})
         body = None
         if request.content:
             try:
