@@ -138,7 +138,7 @@ def test_body_finding_feedback_write_not_allowed_blocks_store(monkeypatch) -> No
 
     assert result.exit_code == 0, result.output
     assert "F3" in result.stdout
-    assert "OWNER or MEMBER" in result.stdout
+    assert "organization membership and write access" in result.stdout
     # Distinguish from the "feedback loop disabled" message -- this reply
     # must say the actor isn't trusted, not that the feature is off.
     assert "feedback loop disabled" not in result.stdout

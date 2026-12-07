@@ -1341,7 +1341,7 @@ def persist_verdict(
     if not feedback_write_allowed:
         return (
             f"{result.reply} (not persisted to learning store — recording feedback "
-            "requires OWNER or MEMBER association)"
+            "requires organization membership and write access)"
         )
 
     from ai_pr_review.feedback.store import make_store

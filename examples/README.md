@@ -98,7 +98,7 @@ Once `pr-review.yml` is merged to your default branch, post these commands in an
 | `/ai-pr-review explain` | **Learning loop.** Request a longer explanation (stub for now). |
 | `/ai-pr-review revise <hint>` | **Learning loop.** Request agent revision with a hint (stub for now). |
 
-The basic commands (`rescan`, `review-full`, `skip`, `dismiss`, `help`) allow OWNER, MEMBER, or COLLABORATOR. The learning-loop commands are restricted to OWNER and MEMBER only because they persist data that influences every future review repo-wide. Both restrictions are enforced via `author_association` guards in the workflow: GitHub does **not** do this automatically.
+The basic commands (`rescan`, `review-full`, `skip`, `dismiss`, `help`) need write access to the repository. The learning-loop commands need organization membership and write access, because they persist data that influences every future review repo-wide. Both rules are enforced by the `authorize` job through the GitHub API: GitHub does **not** do this automatically.
 
 See [docs/slash-commands.md](../docs/slash-commands.md) for full details.
 

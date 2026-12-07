@@ -1176,8 +1176,8 @@ def _build_github_provider_or_exit(command_label: str) -> GitHubProvider:
     type=bool,
     help="Whether the actor is trusted to persist a feedback-store entry "
     "(defaults to SLASH_FEEDBACK_WRITE_ALLOWED env var). Per "
-    "docs/learning-loop.md, learning-store writes require OWNER/MEMBER -- "
-    "tighter than this job's own OWNER/MEMBER/COLLABORATOR admission bar, "
+    "docs/learning-loop.md, learning-store writes require org membership and write access -- "
+    "tighter than this job's own write-access admission bar, "
     "the same relationship --approve-allowed already has to that bar. When "
     "false and --enable-feedback-loop is true, the finding is still "
     "resolved/dismissed normally; only the store write is skipped, with a "
@@ -1393,10 +1393,10 @@ def dismiss(
     type=bool,
     help="Whether the actor is trusted to persist a feedback-store entry "
     "(defaults to SLASH_FEEDBACK_WRITE_ALLOWED env var). Per "
-    "docs/learning-loop.md, learning-store writes require OWNER/MEMBER, "
+    "docs/learning-loop.md, learning-store writes require org membership and write access, "
     "verified via the API (author_association is unreliable on this event "
-    "type -- see the `authorize` job / issue #732), unlike this command's "
-    "own OWNER/MEMBER/COLLABORATOR admission bar.",
+    "type -- see the `authorize` job / issue #732), like this command's "
+    "own write-access admission bar.",
 )
 @click.option(
     "--approval-ceiling",

@@ -447,17 +447,17 @@ jobs:
   # fire on review comments (feedback-command, dismiss-finding) gate on these
   # outputs rather than inputs.comment-author-association.
   #
-  # GHSA-w78g-2cr2-mhpm: COLLABORATOR also covers read and triage roles, so the
-  # issue_comment jobs (handle-command, dismiss-body-finding) trust the event
-  # field only for OWNER and MEMBER. Any other commenter needs is_collab, which
-  # means write, maintain or admin from the collaborator permission API. The
-  # engine applies the same rule (ai_pr_review/vcs/_permission.py).
+  # GHSA-w78g-2cr2-mhpm: COLLABORATOR also covers read and triage roles, and
+  # MEMBER says nothing about the repository. Every job that runs a command needs
+  # is_collab, which means write, maintain or admin from the collaborator
+  # permission API, for every commenter. is_member adds organization membership.
+  # The engine applies the same rule (ai_pr_review/vcs/_permission.py).
   authorize:
     if: startsWith(inputs.comment-body, '/ai-pr-review')
     runs-on: ubuntu-latest
     outputs:
-      is_member: ${{ steps.check.outputs.is_member }}   # OWNER/MEMBER equivalent
-      is_collab: ${{ steps.check.outputs.is_collab }}   # + write, maintain or admin
+      is_member: ${{ steps.check.outputs.is_member }}   # org member + write, maintain or admin
+      is_collab: ${{ steps.check.outputs.is_collab }}   # write, maintain or admin
     steps:
       - name: Resolve commenter standing via API
         id: check
@@ -475,18 +475,20 @@ jobs:
           is_collab=false
           if [ -z "${ACTOR}" ]; then
             echo "::warning::authorize: empty actor-login; denying (stale caller?)"
-          # OWNER/MEMBER equivalent: organization membership (204 = member).
-          elif gh api "orgs/${ORG}/members/${ACTOR}" --silent 2>/dev/null; then
-            is_member=true
-            is_collab=true
           else
-            # Write access or higher on the repo. The API maps maintain to write.
-            # Read, triage and any lookup failure deny.
+            # Write access or higher on the repo, for every commenter. The API maps
+            # maintain to write. Read, triage, none and any lookup failure deny.
+            # Organization membership says nothing about the repository.
             perm=$(gh api "repos/${REPO}/collaborators/${ACTOR}/permission" \
                      --jq '.permission' 2>/dev/null || echo none)
             case "${perm}" in
               write|maintain|admin) is_collab=true ;;
             esac
+            # OWNER/MEMBER equivalent: organization membership (204 = member), and write
+            # access. Approve and the learning-store write need both.
+            if [ "${is_collab}" = "true" ] && gh api "orgs/${ORG}/members/${ACTOR}" --silent 2>/dev/null; then
+              is_member=true
+            fi
           fi
           echo "is_member=${is_member}" >> "$GITHUB_OUTPUT"
           echo "is_collab=${is_collab}" >> "$GITHUB_OUTPUT"
@@ -494,14 +496,13 @@ jobs:
 
   handle-command:
     needs: authorize
-    # GHSA-w78g-2cr2-mhpm: OWNER and MEMBER pass on the event field. Anyone else
-    # (a COLLABORATOR of any role, for example) needs write access from the API.
+    # GHSA-w78g-2cr2-mhpm: every commenter needs write access from the API. The
+    # event field (OWNER, MEMBER, COLLABORATOR) does not say that.
     if: |
       inputs.event-name == 'issue_comment' &&
       inputs.is-pull-request == 'true' &&
       startsWith(inputs.comment-body, '/ai-pr-review') &&
-      (contains(fromJSON('["OWNER","MEMBER"]'), inputs.comment-author-association) ||
-       needs.authorize.outputs.is_collab == 'true')
+      needs.authorize.outputs.is_collab == 'true'
     runs-on: ubuntu-latest
     outputs:
       command: ${{ steps.cmd.outputs.command }}
@@ -818,8 +819,7 @@ jobs:
       inputs.event-name == 'issue_comment' &&
       inputs.is-pull-request == 'true' &&
       contains(fromJSON('["dismiss","false-positive","wont-fix","fixed","explain","revise"]'), needs.handle-command.outputs.command) &&
-      (contains(fromJSON('["OWNER","MEMBER"]'), inputs.comment-author-association) ||
-       needs.authorize.outputs.is_collab == 'true')
+      needs.authorize.outputs.is_collab == 'true'
     needs: [authorize, handle-command]
     runs-on: ubuntu-latest
     container:
@@ -1021,10 +1021,10 @@ jobs:
           # INLINE F-ids named on a top-level comment -- so it needs its own
           # trust gate for the store write, mirroring the OWNER/MEMBER bar
           # docs/learning-loop.md documents and the SLASH_APPROVE_ALLOWED
-          # precedent below in dismiss-finding. Reliable here:
-          # author_association IS trustworthy on issue_comment (unlike
-          # pull_request_review_comment -- see the authorize job / #732).
-          SLASH_FEEDBACK_WRITE_ALLOWED: ${{ contains(fromJSON('["OWNER","MEMBER"]'), inputs.comment-author-association) }}
+          # precedent below in dismiss-finding. GHSA-w78g-2cr2-mhpm: the value
+          # is org membership plus write access from the API, not the event
+          # field, which says nothing about the repository.
+          SLASH_FEEDBACK_WRITE_ALLOWED: ${{ needs.authorize.outputs.is_member }}
           GITHUB_REPOSITORY: ${{ inputs.repository }}
           # GH_TOKEN (PAT) is reserved by the engine for resolveReviewThread
           # only (#734); GITHUB_TOKEN below is what every other write in

@@ -1,8 +1,8 @@
 """GHSA-w78g-2cr2-mhpm: the slash-command workflow gates match the documented rule.
 
-OWNER and MEMBER pass on ``author_association``. Any other commenter needs write, maintain or
-admin from the collaborator permission API (the ``authorize`` job). The example caller workflow
-keeps a prefilter only.
+Every commenter needs write, maintain or admin from the collaborator permission API (the
+``authorize`` job). The event field ``author_association`` is not trusted for any role. The example
+caller workflow keeps a prefilter only.
 """
 
 from __future__ import annotations
@@ -31,18 +31,17 @@ def _needs(job: dict[str, Any]) -> list[str]:
 
 
 @pytest.mark.parametrize("name", ["handle-command", "dismiss-body-finding"])
-def test_issue_comment_jobs_trust_only_owner_and_member_on_the_event_field(name: str) -> None:
+def test_issue_comment_jobs_need_the_api_write_check(name: str) -> None:
     job = _jobs()[name]
     gate = job["if"]
-    assert "COLLABORATOR" not in gate, gate
-    assert """contains(fromJSON('["OWNER","MEMBER"]'), inputs.comment-author-association)""" in gate
     assert "needs.authorize.outputs.is_collab == 'true'" in gate
     assert "authorize" in _needs(job)
 
 
-def test_no_job_trusts_collaborator_on_the_event_field() -> None:
+def test_no_job_reads_the_event_field_for_access() -> None:
+    # Scan the whole job (if, env and every step), not only its `if:`.
     for name, job in _jobs().items():
-        assert "COLLABORATOR" not in str(job.get("if", "")), name
+        assert "comment-author-association" not in yaml.safe_dump(job), name
 
 
 def _authorize_script() -> str:
@@ -76,6 +75,8 @@ def _run_authorize(tmp_path: Path, *, member: bool, permission: str | None, acto
 @pytest.mark.parametrize("permission", ["write", "maintain", "admin"])
 def test_authorize_admits_write_or_higher(tmp_path: Path, permission: str) -> None:
     assert _run_authorize(tmp_path, member=False, permission=permission) == {"is_member": "false", "is_collab": "true"}
+    (tmp_path / "m").mkdir()
+    assert _run_authorize(tmp_path / "m", member=True, permission=permission) == {"is_member": "true", "is_collab": "true"}
 
 
 @pytest.mark.parametrize("permission", ["read", "triage", "none", None])
@@ -83,8 +84,10 @@ def test_authorize_denies_read_triage_and_a_failed_lookup(tmp_path: Path, permis
     assert _run_authorize(tmp_path, member=False, permission=permission) == {"is_member": "false", "is_collab": "false"}
 
 
-def test_authorize_keeps_org_members(tmp_path: Path) -> None:
-    assert _run_authorize(tmp_path, member=True, permission=None) == {"is_member": "true", "is_collab": "true"}
+@pytest.mark.parametrize("permission", ["read", "triage", "none", None])
+def test_authorize_denies_an_org_member_without_write_access(tmp_path: Path, permission: str | None) -> None:
+    assert _run_authorize(tmp_path, member=True, permission=permission) == {
+        "is_member": "false", "is_collab": "false"}
 
 
 def test_authorize_denies_an_empty_actor(tmp_path: Path) -> None:

@@ -1159,7 +1159,7 @@ def test_feedback_write_allowed_false_blocks_store_write(monkeypatch) -> None:
 
     assert result.exit_code == 0, result.output
     assert "resolved the thread" in result.stdout
-    assert "OWNER or MEMBER" in result.stdout
+    assert "organization membership and write access" in result.stdout
 
 
 def test_fixed_inline_never_writes_feedback_store(monkeypatch) -> None:
@@ -1246,7 +1246,7 @@ def test_feedback_loop_disabled_takes_precedence_over_write_allowed(monkeypatch)
     assert result.exit_code == 0, result.output
     assert "resolved the thread" in result.stdout
     assert "feedback loop disabled" in result.stdout
-    assert "OWNER or MEMBER" not in result.stdout
+    assert "organization membership and write access" not in result.stdout
 
 
 def test_feedback_store_failure_reported_honestly_with_no_stable_id(monkeypatch) -> None:
