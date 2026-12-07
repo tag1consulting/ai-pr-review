@@ -341,7 +341,7 @@ jobs:
       # AI_REVIEW_FEEDBACK_LOOP gates the feedback-command job which handles
       # /ai-pr-review false-positive | wont-fix | feedback | explain | revise.
       # Persistent feedback commands require GH_TOKEN with contents:write on
-      # the ai-pr-review-bot branch. OWNER/MEMBER only (enforced upstream).
+      # the ai-pr-review-bot branch. Organization members with write access only (enforced upstream).
       enable-feedback-loop: ${{ vars.AI_REVIEW_FEEDBACK_LOOP || 'false' }}
       # --- Analyzer / agent filtering (Python engine) ---
       # Forwarded to rescan and review-full to keep them in sync with the

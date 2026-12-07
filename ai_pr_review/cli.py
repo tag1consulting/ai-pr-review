@@ -1395,7 +1395,7 @@ def dismiss(
     "(defaults to SLASH_FEEDBACK_WRITE_ALLOWED env var). Per "
     "docs/learning-loop.md, learning-store writes require org membership and write access, "
     "verified via the API (author_association is unreliable on this event "
-    "type -- see the `authorize` job / issue #732), like this command's "
+    "type -- see the `authorize` job / issue #732), tighter than this command's "
     "own write-access admission bar.",
 )
 @click.option(

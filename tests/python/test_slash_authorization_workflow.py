@@ -95,11 +95,31 @@ def test_authorize_denies_an_empty_actor(tmp_path: Path) -> None:
         "is_member": "false", "is_collab": "false"}
 
 
-def test_the_approve_flag_comes_from_api_membership() -> None:
-    step_env = {}
-    for step in _jobs()["dismiss-finding"]["steps"]:
-        step_env.update(step.get("env") or {})
-    assert step_env["SLASH_APPROVE_ALLOWED"] == "${{ needs.authorize.outputs.is_member }}"
+def _step_env(job_name: str) -> dict[str, Any]:
+    env: dict[str, Any] = {}
+    for step in _jobs()[job_name]["steps"]:
+        env.update(step.get("env") or {})
+    return env
+
+
+@pytest.mark.parametrize("job_name", ["dismiss-finding", "dismiss-body-finding"])
+def test_the_approve_and_feedback_flags_come_from_api_membership(job_name: str) -> None:
+    env = _step_env(job_name)
+    member = "${{ needs.authorize.outputs.is_member }}"
+    assert env["SLASH_FEEDBACK_WRITE_ALLOWED"] == member
+    if "SLASH_APPROVE_ALLOWED" in env:
+        assert env["SLASH_APPROVE_ALLOWED"] == member
+
+
+def test_the_dismiss_finding_job_sets_the_approve_flag() -> None:
+    assert _step_env("dismiss-finding")["SLASH_APPROVE_ALLOWED"] == "${{ needs.authorize.outputs.is_member }}"
+
+
+def test_no_job_passes_the_event_association_as_a_trust_flag() -> None:
+    for name in ("dismiss-finding", "dismiss-body-finding"):
+        env = _step_env(name)
+        for key in ("SLASH_APPROVE_ALLOWED", "SLASH_FEEDBACK_WRITE_ALLOWED"):
+            assert "author_association" not in str(env.get(key, ""))
 
 
 def test_the_example_header_states_the_real_rule() -> None:

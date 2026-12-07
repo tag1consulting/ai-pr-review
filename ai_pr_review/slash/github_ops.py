@@ -611,9 +611,9 @@ def _approve_if_pr_fully_resolved(
     once all of them are clear, not the moment any single one empties out.
 
     `approve_allowed` gates the entire operation: callers pass the
-    trust-boundary decision (issue #590's tighter OWNER/MEMBER bar for the
-    auto-approve escalation, stricter than plain dismiss's COLLABORATOR
-    level) in from outside, so this function stays free of any actor/
+    trust-boundary decision (issue #590's tighter bar for the auto-approve
+    escalation: organization membership plus write access, stricter than plain
+    dismiss, which needs write access only) in from outside, so this function stays free of any actor/
     author-association knowledge. When False, this is a cheap no-op
     (`(False, [])`) — no extra API calls are made for actors who cannot
     trigger this behavior.
@@ -1348,7 +1348,7 @@ def persist_verdict(
     docstring). Two independent knobs then gate the write itself:
     `enable_feedback_loop` (AI_FEEDBACK_LOOP -- the feature is on at all) and
     `feedback_write_allowed` (SLASH_FEEDBACK_WRITE_ALLOWED -- the actor is
-    trusted per docs/learning-loop.md's OWNER/MEMBER bar, mirroring the
+    trusted per docs/learning-loop.md's bar (organization member with write access), mirroring the
     existing SLASH_APPROVE_ALLOWED precedent). Three distinct replies so none
     of them lies about what happened.
     """

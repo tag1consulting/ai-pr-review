@@ -38,7 +38,7 @@
 # variants of any command to target them from a top-level PR comment.
 #
 # Learning-loop commands (require enable-feedback-loop: 'true' below, plus
-# a GH_TOKEN with contents:write on the ai-pr-review-bot branch; OWNER/MEMBER only):
+# a GH_TOKEN with contents:write on the ai-pr-review-bot branch; organization members with write access only):
 #   /ai-pr-review false-positive [F<n>] [reason]: persist a false-positive verdict
 #   /ai-pr-review wont-fix [F<n>] [reason]: persist a "won't fix" verdict
 #   /ai-pr-review feedback <text>: persist free-form feedback
@@ -101,7 +101,7 @@ jobs:
     # filters only the issue_comment path. It is not the access check.
     # COLLABORATOR also covers read and triage roles. The reusable workflow's
     # `authorize` job checks write access with the API for every commenter
-    # that is not OWNER or MEMBER (GHSA-w78g-2cr2-mhpm).
+    # (GHSA-w78g-2cr2-mhpm). An organization member needs write access too.
     if: >-
       startsWith(github.event.comment.body, '/ai-pr-review') &&
       (
@@ -138,7 +138,7 @@ jobs:
       # AI_REVIEW_FEEDBACK_LOOP gates the feedback-command job which handles
       # /ai-pr-review false-positive | wont-fix | feedback | explain | revise.
       # Persistent feedback commands require GH_TOKEN with contents:write on
-      # the ai-pr-review-bot branch. OWNER/MEMBER only (enforced upstream).
+      # the ai-pr-review-bot branch. Organization members with write access only (enforced upstream).
       enable-feedback-loop: ${{ vars.AI_REVIEW_FEEDBACK_LOOP || 'false' }}
       # --- Analyzer / agent filtering (Python engine) ---
       # These are forwarded to rescan and review-full to keep them in sync with

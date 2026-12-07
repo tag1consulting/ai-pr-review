@@ -546,3 +546,17 @@ def test_the_sentinel_clears_only_on_a_full_run_with_a_known_state() -> None:
     assert drop_rereviewed(state, inc, []).blockers == (sentinel, real)
     unknown = drop_rereviewed(PriorBlockers.unknown(), full, [])
     assert unknown.known is False
+
+
+def test_a_summary_only_blocker_without_clears_on_rereview_survives_a_full_run() -> None:
+    # GitLab's case: no verdicts, `clears_on_rereview` off, and the finding has no thread.
+    # Nothing drops it, so it blocks on every later run. The docs list this as a known limit.
+    from ai_pr_review.vcs._blockers import drop_rereviewed
+
+    blockers = collect_prior_blockers(body_items=[(2, "High")], verdicts={}, id_map={})
+    state = PriorBlockers(blockers=blockers, clears_on_rereview=False)
+    full = StaleScope.from_diff(_DIFF_DB, full=True)
+    assert [b.label for b in drop_rereviewed(state, full, []).blockers] == ["F2"]
+    # The notice writes it into the next summary, and the next run reads it back.
+    again = collect_prior_blockers(body_items=scan_body(render_notice(state)), verdicts={}, id_map={})
+    assert [b.label for b in again] == ["F2"]

@@ -100,7 +100,7 @@ Adds the `skip-ai-review` label to the PR. The label stops the next automated re
 
 ### `/ai-pr-review dismiss`
 
-Marks a specific AI review finding as a false positive. `false-positive` and `wont-fix` (below) use the exact same dismissal mechanics when you post them as a reply to an inline finding. This page describes `dismiss` first because thread resolution needs no learning-loop setup. `dismiss` is also an alias of `false-positive`. If `AI_FEEDBACK_LOOP` is on and the commenter is `OWNER` or `MEMBER`, it also writes an entry to the learning-loop store (see [Learning loop](learning-loop#supported-commands)).
+Marks a specific AI review finding as a false positive. `false-positive` and `wont-fix` (below) use the exact same dismissal mechanics when you post them as a reply to an inline finding. This page describes `dismiss` first because thread resolution needs no learning-loop setup. `dismiss` is also an alias of `false-positive`. If `AI_FEEDBACK_LOOP` is on and the commenter is an organization member with write access, it also writes an entry to the learning-loop store (see [Learning loop](learning-loop#supported-commands)).
 
 #### For inline findings (reply on the review thread)
 
@@ -109,7 +109,7 @@ Post the command as a **reply to the inline review comment of the bot**. The wor
 2. It resolves the review thread that contains the finding.
 3. It checks whether any unresolved threads remain on the same review.
 4. If all threads are resolved, it dismisses the `CHANGES_REQUESTED` review with an attribution message.
-5. Suppose the command cleared the **last** active finding across **every** `CHANGES_REQUESTED` review on the PR (not only the review that the workflow dismisses), and the actor is an org member who is not the PR author. Then the bot also submits a new **APPROVE** review. See [Auto-approve on clear](#auto-approve-on-clear) below.
+5. Suppose the command cleared the **last** active finding across **every** `CHANGES_REQUESTED` review on the PR (not only the review that the workflow dismisses), and the actor is an org member with write access who is not the PR author. Then the bot also submits a new **APPROVE** review. See [Auto-approve on clear](#auto-approve-on-clear) below.
 
 This process lets you dismiss findings one at a time. Suppose a review has three findings and only one is a false positive. If you dismiss that one, the `CHANGES_REQUESTED` state stays in place until you also resolve the remaining threads.
 
@@ -159,9 +159,9 @@ This command has the same setup requirements as `false-positive`.
 
 Suppose a `dismiss`, `false-positive`, or `wont-fix` reply clears the **last** unresolved finding across **every** bot-authored `CHANGES_REQUESTED` review on the PR. This includes reviews other than the review that the cleared finding belonged to. The bot then dismisses the remaining review or reviews and submits a new **APPROVE** review. The review decision of the PR then reaches `APPROVED`. Without this step, the decision stays at `REVIEW_REQUIRED` with only a dismissed review. The GitHub REST API has no endpoint to convert the state of an existing review. This step is therefore the only way to reach an approving state after a slash-command dismissal.
 
-Only org members can trigger this step (on an inline reply, the `authorize` job checks the membership with the API). This bar is stricter than the bar for dismissal, which also admits users with write access. It matches the trust level that the learning-loop commands already require for their persistent writes (`false-positive` and `wont-fix`). A user with write access who is not an org member can still dismiss, false-positive, and wont-fix findings normally. Their commands never trigger the auto-approve.
+Only org members who also have write access can trigger this step (the `authorize` job checks both with the API). This bar is stricter than the bar for dismissal, which admits any user with write access. It matches the trust level that the learning-loop commands already require for their persistent writes (`false-positive` and `wont-fix`). A user with write access who is not an org member can still dismiss, false-positive, and wont-fix findings normally. Their commands never trigger the auto-approve. On a repository owned by a user and not by an organization, the membership check always fails, so the auto-approve and the learning-store writes are off.
 
-The PR author can never approve their own PR with a command (GHSA-w78g-2cr2-mhpm). When the commenter is the PR author, the bot skips the approve step and says so in the reply. The dismissal itself still happens. If the bot cannot read the PR author, it also skips the approve step.
+The PR author cannot clear a finding on their own PR with `dismiss`, `false-positive`, `wont-fix` or `fixed`, and cannot approve it (GHSA-w78g-2cr2-mhpm, GHSA-r6qw-75pj-xmjm). The bot refuses the command before it changes anything: it does not resolve the thread, dismiss a review, save a verdict or write feedback, and the reply says so. Another user with write access must run the command. If the bot cannot read the PR author, it refuses in the same way and asks you to run the command again. A verdict that cannot be saved is reported in the reply, and the finding can still block approval. This rule applies to GitHub only. GitLab and Bitbucket do not compare the commenter with the PR author (see the known limits in SECURITY.md).
 
 The APPROVE review is pinned to the commit that the bot reviewed: the bot sends the commit of its newest review as `commit_id`. A push after that review does not move the approval to the new commit. If the newest review has no full commit ID, the bot skips the approve step.
 
@@ -232,9 +232,9 @@ For the full architecture and retention policy, see [Learning loop](learning-loo
 
 ## Access control
 
-Org members, and users with write, maintain or admin access to the repository, can trigger commands. A collaborator with read or triage access cannot (GHSA-w78g-2cr2-mhpm). GitHub does **not** enforce this automatically. Without a guard, any authenticated user who can comment on a PR could trigger reviews. Some commands have a stricter rule:
+Users with write, maintain or admin access to the repository can trigger commands, organization members included (the `authorize` job checks the collaborator permission API for every commenter). A collaborator with read or triage access cannot (GHSA-w78g-2cr2-mhpm). GitHub does **not** enforce this automatically. Without a guard, any authenticated user who can comment on a PR could trigger reviews. Some commands have a stricter rule:
 
-- The auto-approve step needs an org member who is not the PR author. See [Auto-approve on clear](#auto-approve-on-clear).
+- The auto-approve step needs an org member with write access who is not the PR author. See [Auto-approve on clear](#auto-approve-on-clear).
 - A `rescan` resumes a paused fork PR only when the commenter has write access and is not the PR author. Org membership alone is not enough.
 
 The way the guard works depends on the trigger event:
