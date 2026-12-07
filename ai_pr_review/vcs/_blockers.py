@@ -38,6 +38,9 @@ BLOCKING_SEVERITIES: frozenset[str] = frozenset({"Critical", "High"})
 CLEARING_VERDICTS: frozenset[str] = frozenset({"dismissed", "fixed"})
 
 NOTICE_PREFIX = "**Earlier blocking findings are still open:**"
+# Bitbucket's `post_findings` finds an unknown run by matching this text in the
+# `usage_warning` string, so a wording change changes what it carries forward.
+# `test_the_unknown_notice_wording_is_pinned` fails when the text changes.
 UNKNOWN_NOTICE = (
     "**Earlier findings could not be read.** This review does not approve. "
     "A later run approves again when it can read them."
@@ -294,10 +297,12 @@ def drop_rereviewed(
 
     The sentinel (`BLOCKERS_SENTINEL`, finding id 0) is different. It stands for
     entries that the marker could not hold or could not read. A full run with a
-    known state drops it for every provider. If the entries overflow the marker
-    again, `build_blockers_marker` adds it back.
+    known state drops it only for a provider with `clears_on_rereview`, because
+    only there does a full run re-derive blockers by re-reviewing files. With
+    verdicts on, it stays until a maintainer recovers the state by hand. If the
+    entries overflow the marker again, `build_blockers_marker` adds it back.
     """
-    if prior.known and scope.full and any(b.finding_id == BLOCKERS_SENTINEL[0] for b in prior.blockers):
+    if prior.known and prior.clears_on_rereview and scope.full and any(b.finding_id == BLOCKERS_SENTINEL[0] for b in prior.blockers):
         prior = PriorBlockers(
             blockers=tuple(b for b in prior.blockers if b.finding_id != BLOCKERS_SENTINEL[0]),
             known=True, hint=prior.hint, clears_on_rereview=prior.clears_on_rereview,

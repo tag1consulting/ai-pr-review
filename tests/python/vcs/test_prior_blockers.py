@@ -539,11 +539,15 @@ def test_the_sentinel_clears_only_on_a_full_run_with_a_known_state() -> None:
 
     sentinel = PriorBlocker(severity="Critical", finding_id=0)
     real = PriorBlocker(severity="High", finding_id=3)
-    state = PriorBlockers(blockers=(sentinel, real), clears_on_rereview=False)
+    state = PriorBlockers(blockers=(sentinel, real), clears_on_rereview=True)
     full = StaleScope.from_diff(_DIFF_DB, full=True)
     inc = StaleScope.from_diff(_DIFF_DB, full=False)
+    # `real` has no path, so a re-review cannot clear it. Only the sentinel goes.
     assert drop_rereviewed(state, full, []).blockers == (real,)
     assert drop_rereviewed(state, inc, []).blockers == (sentinel, real)
+    # With verdicts on (`clears_on_rereview` off) the sentinel stays on a full run.
+    verdicts_on = PriorBlockers(blockers=(sentinel, real), clears_on_rereview=False)
+    assert drop_rereviewed(verdicts_on, full, []).blockers == (sentinel, real)
     unknown = drop_rereviewed(PriorBlockers.unknown(), full, [])
     assert unknown.known is False
 
@@ -560,3 +564,12 @@ def test_a_summary_only_blocker_without_clears_on_rereview_survives_a_full_run()
     # The notice writes it into the next summary, and the next run reads it back.
     again = collect_prior_blockers(body_items=scan_body(render_notice(state)), verdicts={}, id_map={})
     assert [b.label for b in again] == ["F2"]
+
+
+def test_the_unknown_notice_wording_is_pinned() -> None:
+    # Bitbucket reads this text out of `usage_warning` to tell an unknown run. If you
+    # change the wording, change that match in `BitbucketProvider.post_findings` first.
+    from ai_pr_review.vcs._blockers import UNKNOWN_NOTICE
+
+    assert UNKNOWN_NOTICE.startswith("**Earlier findings could not be read.**")
+    assert render_notice(PriorBlockers.unknown()) == UNKNOWN_NOTICE
