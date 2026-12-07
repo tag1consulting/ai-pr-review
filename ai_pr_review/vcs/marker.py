@@ -796,9 +796,15 @@ _BLOCKER_SEVERITIES: Final[frozenset[str]] = frozenset({"Critical", "High"})
 def build_blockers_marker(items: Sequence[tuple[int, str]]) -> str:
     """Produce the hidden marker that carries `(finding_id, severity)` pairs.
 
-    Sorted by id and capped at `_MAX_BLOCKER_ENTRIES`, so the size stays bounded.
+    Capped at `_MAX_BLOCKER_ENTRIES` to bound the size. Past the cap, the worst entries stay and entry `(0, "Critical")` marks that more exist.
     """
-    capped = sorted({(i, sev) for i, sev in items})[:_MAX_BLOCKER_ENTRIES]
+    ordered = sorted({(i, sev) for i, sev in items}, key=lambda e: (e[1] != "Critical", e[0]))
+    capped = ordered
+    if len(ordered) > _MAX_BLOCKER_ENTRIES:
+        # Fail closed: keep the worst entries and add a sentinel that no verdict
+        # can clear, so a later run still blocks instead of dropping the extra ones.
+        capped = [*ordered[: _MAX_BLOCKER_ENTRIES - 1], (0, "Critical")]
+    capped = sorted(capped)
     payload = json.dumps([[i, sev] for i, sev in capped], separators=(",", ":"))
     encoded = base64.b64encode(payload.encode("utf-8")).decode("ascii")
     return f"{BLOCKERS_MARKER_HIDDEN_PREFIX}{encoded})"

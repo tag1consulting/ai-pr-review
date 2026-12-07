@@ -446,3 +446,12 @@ def test_bitbucket_blockers_marker_ignores_a_forged_shape() -> None:
     bad = base64.b64encode(_json.dumps([[1, "Low"], ["x", "High"], [2], [True, "High"], 7]).encode()).decode()
     assert extract_blockers(f"{BLOCKERS_MARKER_HIDDEN_PREFIX}{bad})") == ()
     assert extract_blockers(f"{BLOCKERS_MARKER_HIDDEN_PREFIX}!!!)") == ()
+
+
+def test_blockers_marker_past_the_cap_keeps_a_sentinel_that_blocks() -> None:
+    from ai_pr_review.vcs.marker import build_blockers_marker, extract_blockers
+
+    items = [(i, "High") for i in range(1, 151)]
+    out = extract_blockers(build_blockers_marker(items))
+    assert (0, "Critical") in out
+    assert len(out) <= 100

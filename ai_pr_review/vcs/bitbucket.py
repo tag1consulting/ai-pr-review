@@ -2079,6 +2079,16 @@ def _post_summary_impl(
         if carry_forward:
             if len((body + carry_forward).encode("utf-8")) <= _MAX_BITBUCKET_BODY_SIZE:
                 body += carry_forward
+            elif prior_blockers and len(
+                (body + _hidden_marker_separator(body) + build_blockers_marker(prior_blockers)).encode("utf-8")
+            ) <= _MAX_BITBUCKET_BODY_SIZE:
+                # The blocker state must never be dropped: keep it alone.
+                body += _hidden_marker_separator(body) + build_blockers_marker(prior_blockers)
+                _log.warning(
+                    "bitbucket: carried-forward markers too large, kept only the blockers marker "
+                    "for %s/%s PR #%s",
+                    provider.config.workspace, provider.config.repo_slug, provider.config.pr_id,
+                )
             else:
                 # This is an intermediate write, not the final one -- degrade
                 # by omitting the carry-forward rather than failing the PUT
