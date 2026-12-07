@@ -126,3 +126,51 @@ def test_the_example_header_states_the_real_rule() -> None:
     text = _EXAMPLE.read_text()
     assert "Only users with write access to this repo can trigger commands" not in text
     assert "GHSA-w78g-2cr2-mhpm" in text
+
+
+def _run_authorize_logged(tmp_path: Path, *, perm_err: str = "", perm: str = "", org_err: str = "") -> tuple[dict[str, str], str]:
+    """Run the authorize step with a fake ``gh`` that prints chosen stderr. Returns (outputs, stdout)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "gh"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'case "$2" in\n'
+        '  orgs/*) printf "%s" "$FAKE_ORG_ERR" >&2; exit 1 ;;\n'
+        '  */permission) if [ -n "$FAKE_PERM" ]; then echo "$FAKE_PERM"; exit 0; fi; '
+        'printf "%s" "$FAKE_PERM_ERR" >&2; exit 1 ;;\n'
+        "esac\n"
+        "exit 1\n")
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    out = tmp_path / "out"
+    out.write_text("")
+    env = {
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "GITHUB_OUTPUT": str(out), "ORG": "o", "REPO": "o/r", "ACTOR": "alice", "GH_TOKEN": "x",
+        "FAKE_PERM": perm, "FAKE_PERM_ERR": perm_err, "FAKE_ORG_ERR": org_err,
+    }
+    proc = subprocess.run(["bash", "-c", _authorize_script()], env=env, check=True, capture_output=True,
+                          text=True, timeout=30)
+    outputs = dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)
+    return outputs, proc.stdout
+
+
+def test_authorize_reports_why_a_permission_lookup_failed(tmp_path: Path) -> None:
+    outputs, log = _run_authorize_logged(tmp_path, perm_err="gh: Server Error (HTTP 500)\n::set-output x")
+    assert outputs == {"is_member": "false", "is_collab": "false"}
+    warnings = [ln for ln in log.splitlines() if ln.startswith("::warning::authorize: permission lookup failed")]
+    assert len(warnings) == 1 and "HTTP 500" in warnings[0]
+    # The API text sits on the warning line. It cannot start a second workflow command.
+    assert not any(ln.startswith("::set-output") for ln in log.splitlines())
+
+
+def test_authorize_is_quiet_when_the_user_is_simply_not_an_org_member(tmp_path: Path) -> None:
+    outputs, log = _run_authorize_logged(tmp_path, perm="write", org_err="gh: Not Found (HTTP 404)")
+    assert outputs == {"is_member": "false", "is_collab": "true"}
+    assert "::warning::" not in log
+
+
+def test_authorize_reports_a_failed_membership_lookup(tmp_path: Path) -> None:
+    outputs, log = _run_authorize_logged(tmp_path, perm="write", org_err="gh: Bad credentials (HTTP 401)")
+    assert outputs == {"is_member": "false", "is_collab": "true"}
+    assert "::warning::authorize: organization membership lookup failed" in log and "HTTP 401" in log

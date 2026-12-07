@@ -479,16 +479,30 @@ jobs:
             # Write access or higher on the repo, for every commenter. The API maps
             # maintain to write. Read, triage, none and any lookup failure deny.
             # Organization membership says nothing about the repository.
-            perm=$(gh api "repos/${REPO}/collaborators/${ACTOR}/permission" \
-                     --jq '.permission' 2>/dev/null || echo none)
+            # A failed lookup still denies, but the log now says why. The message is
+            # one line of at most 300 characters, so API text cannot add workflow commands.
+            err_file="$(mktemp)"
+            if perm=$(gh api "repos/${REPO}/collaborators/${ACTOR}/permission" \
+                        --jq '.permission' 2>"${err_file}"); then
+              :
+            else
+              perm=none
+              echo "::warning::authorize: permission lookup failed for ${ACTOR}, so the command is denied: $(head -c 300 "${err_file}" | tr '\r\n' '  ')"
+            fi
             case "${perm}" in
               write|maintain|admin) is_collab=true ;;
             esac
-            # OWNER/MEMBER equivalent: organization membership (204 = member), and write
-            # access. Approve and the learning-store write need both.
-            if [ "${is_collab}" = "true" ] && gh api "orgs/${ORG}/members/${ACTOR}" --silent 2>/dev/null; then
-              is_member=true
+            # Organization membership (204 = member), and write access. Approve and
+            # the learning-store write need both. A 404 means "not a member" and is
+            # normal. Any other failure is reported and counts as not a member.
+            if [ "${is_collab}" = "true" ]; then
+              if gh api "orgs/${ORG}/members/${ACTOR}" --silent 2>"${err_file}"; then
+                is_member=true
+              elif ! grep -q "HTTP 404" "${err_file}"; then
+                echo "::warning::authorize: organization membership lookup failed for ${ACTOR}, so approve and learning-store writes are denied: $(head -c 300 "${err_file}" | tr '\r\n' '  ')"
+              fi
             fi
+            rm -f "${err_file}"
           fi
           echo "is_member=${is_member}" >> "$GITHUB_OUTPUT"
           echo "is_collab=${is_collab}" >> "$GITHUB_OUTPUT"
@@ -497,7 +511,7 @@ jobs:
   handle-command:
     needs: authorize
     # GHSA-w78g-2cr2-mhpm: every commenter needs write access from the API. The
-    # event field (OWNER, MEMBER, COLLABORATOR) does not say that.
+    # event field (OWNER, MEMBER or COLLABORATOR) does not say that.
     if: |
       inputs.event-name == 'issue_comment' &&
       inputs.is-pull-request == 'true' &&
@@ -1019,8 +1033,8 @@ jobs:
           # Issue #769: this job is now the sole writer for the whole verdict
           # family (dismiss/false-positive/wont-fix), including BODY and
           # INLINE F-ids named on a top-level comment -- so it needs its own
-          # trust gate for the store write, mirroring the OWNER/MEMBER bar
-          # docs/learning-loop.md documents and the SLASH_APPROVE_ALLOWED
+          # trust gate for the store write, mirroring the bar
+          # docs/learning-loop.md documents (org member with write access) and the SLASH_APPROVE_ALLOWED
           # precedent below in dismiss-finding. GHSA-w78g-2cr2-mhpm: the value
           # is org membership plus write access from the API, not the event
           # field, which says nothing about the repository.
@@ -1177,8 +1191,9 @@ jobs:
   # whose resolve-on-success step deliberately never dismisses the owning
   # review; this job is the one that does). Resolves only the thread the user
   # replied to. If that was the last unresolved thread on the review, the
-  # CHANGES_REQUESTED review is dismissed automatically. If OWNER/MEMBER and
-  # this cleared the last active finding PR-wide, the PR is also approved
+  # CHANGES_REQUESTED review is dismissed automatically. If the commenter is an
+  # org member with write access and this cleared the last active finding
+  # PR-wide, the PR is also approved
   # (issue #590) -- see the "Invoke Python dismiss-inline handler" step.
   # ---------------------------------------------------------------------------
   dismiss-finding:
@@ -1271,15 +1286,15 @@ jobs:
           # Issue #769: this job is now the sole writer for an inline verdict's
           # feedback-store entry (previously only the now-removed
           # `feedback-command` job's `slash` invocation wrote it). Same
-          # OWNER/MEMBER trust bar docs/learning-loop.md documents for a
-          # learning-loop write.
+          # trust bar docs/learning-loop.md documents for a learning-loop write
+          # (org member with write access).
           AI_FEEDBACK_LOOP: ${{ inputs.enable-feedback-loop }}
           # Auto-approve (issue #590) is a stronger side effect than a single
-          # dismiss, so it is gated at the same OWNER/MEMBER bar as the
-          # feedback-store write just above -- tighter than this job's own
-          # OWNER/MEMBER/COLLABORATOR admission gate above. A COLLABORATOR can
-          # still dismiss/false-positive/wont-fix normally; they just never
-          # trigger the PR-wide auto-approve or a feedback-store write.
+          # dismiss, so it is gated at the same bar as the feedback-store write
+          # just above (org member with write access) -- tighter than this job's
+          # own write-access admission gate above. A user with write access who is
+          # not an org member can still dismiss/false-positive/wont-fix normally,
+          # but never triggers the PR-wide auto-approve or a feedback-store write.
           # `dismiss-inline` forces both False for `fixed` regardless of what
           # we pass here -- a fix claim is not a maintainer verdict.
           #
@@ -1406,9 +1421,10 @@ jobs:
   # ---------------------------------------------------------------------------
   feedback-command:
     # Feedback commands write to a long-lived branch that influences every
-    # future review repo-wide.  Restrict to OWNER and MEMBER only — the same
-    # trust level GitHub uses to gate "approve workflow runs from forks".
-    # COLLABORATOR is intentionally excluded for persistent side-effects.
+    # future review repo-wide.  Restrict to org members who also have write
+    # access (GHSA-w78g-2cr2-mhpm), the trust level GitHub uses to gate "approve
+    # workflow runs from forks". A user with write access who is not an org
+    # member is intentionally excluded for persistent side-effects.
     #
     # Handles bare `/ai-pr-review feedback <text>` only (plus the unimplemented
     # explain/revise stubs on the review-thread path). dismiss/false-positive/
@@ -1422,7 +1438,7 @@ jobs:
     # because the natural UX for `/ai-pr-review feedback` is to reply on the
     # AI's finding comment.  See #290.
     needs: authorize
-    # OWNER/MEMBER-only is enforced via API membership (needs.authorize.outputs.is_member)
+    # The org-member-with-write bar is enforced via API (needs.authorize.outputs.is_member)
     # rather than inputs.comment-author-association, which is unreliable on
     # pull_request_review_comment events and silently dropped inline replies. See #732.
     if: |
