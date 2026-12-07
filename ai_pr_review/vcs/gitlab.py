@@ -1140,7 +1140,7 @@ class GitLabProvider:
         return PriorBlockers(
             blockers=blockers,
             hint="Resolve each discussion when its finding is fixed. A finding "
-            "that only the summary lists clears when a full review no longer reports it.",
+            "that only the summary lists has no discussion to resolve, so it keeps blocking.",
         )
 
     def resolve_stale(
