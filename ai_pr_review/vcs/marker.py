@@ -791,6 +791,9 @@ _BLOCKERS_MARKER_HIDDEN_RE = re.compile(
 )
 _MAX_BLOCKER_ENTRIES: Final[int] = 100
 _BLOCKER_SEVERITIES: Final[frozenset[str]] = frozenset({"Critical", "High"})
+# Entry that no verdict can clear. It means "more blockers existed than the marker
+# could hold, or the marker was unreadable". See `drop_rereviewed` in `_blockers.py`.
+BLOCKERS_SENTINEL: Final[tuple[int, str]] = (0, "Critical")
 
 
 def build_blockers_marker(items: Sequence[tuple[int, str]]) -> str:
@@ -803,31 +806,35 @@ def build_blockers_marker(items: Sequence[tuple[int, str]]) -> str:
     if len(ordered) > _MAX_BLOCKER_ENTRIES:
         # Fail closed: keep the worst entries and add a sentinel that no verdict
         # can clear, so a later run still blocks instead of dropping the extra ones.
-        capped = [*ordered[: _MAX_BLOCKER_ENTRIES - 1], (0, "Critical")]
+        capped = [*ordered[: _MAX_BLOCKER_ENTRIES - 1], BLOCKERS_SENTINEL]
     capped = sorted(capped)
     payload = json.dumps([[i, sev] for i, sev in capped], separators=(",", ":"))
     encoded = base64.b64encode(payload.encode("utf-8")).decode("ascii")
     return f"{BLOCKERS_MARKER_HIDDEN_PREFIX}{encoded})"
 
 
-def extract_blockers(body: str) -> tuple[tuple[int, str], ...]:
-    """Read the `(finding_id, severity)` pairs from a body.
+def read_blockers(body: str) -> tuple[tuple[tuple[int, str], ...], bool]:
+    """Read the `(finding_id, severity)` pairs from a body, and say if the marker is damaged.
 
-    Empty when there is no marker, or when it is corrupt (logged). The last
-    marker in the body wins, like the other markers. An entry with another
-    shape or a severity below High is dropped.
+    Returns `(items, corrupt)`. `corrupt` is true when a marker is present but
+    cannot be decoded, is not a list, or has an entry with another shape or a
+    severity below High. The valid entries are still returned. No marker means
+    `((), False)`. The last marker in the body wins, like the other markers.
+    A caller that cannot trust the marker must treat the state as unknown.
     """
     match = _last_match_across_forms(body, _BLOCKERS_MARKER_HIDDEN_RE)
     if not match:
-        return ()
+        return (), False
     try:
         data = json.loads(base64.b64decode(match.group(1), validate=True).decode("utf-8"))
     except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         _log.warning("ai-pr-review: blockers marker present but undecodable: %s", exc)
-        return ()
+        return (), True
     if not isinstance(data, list):
-        return ()
+        _log.warning("ai-pr-review: blockers marker present but not a list")
+        return (), True
     out: list[tuple[int, str]] = []
+    corrupt = False
     for entry in data:
         if (
             isinstance(entry, list) and len(entry) == 2
@@ -835,7 +842,16 @@ def extract_blockers(body: str) -> tuple[tuple[int, str], ...]:
             and entry[1] in _BLOCKER_SEVERITIES
         ):
             out.append((entry[0], entry[1]))
-    return tuple(out)
+        else:
+            corrupt = True
+    if corrupt:
+        _log.warning("ai-pr-review: blockers marker has an entry with an unexpected shape")
+    return tuple(out), corrupt
+
+
+def extract_blockers(body: str) -> tuple[tuple[int, str], ...]:
+    """The valid `(finding_id, severity)` pairs from a body. See `read_blockers`."""
+    return read_blockers(body)[0]
 
 
 # Per-inline-comment metadata marker (canonical-review reuse, read side).

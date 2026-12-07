@@ -73,6 +73,7 @@ from ai_pr_review.vcs._stale import is_owned_by_us
 from ai_pr_review.vcs._upsert import advance_sha_marker, upsert_comment
 from ai_pr_review.vcs.http import RecordingClient, RetryPolicy, TapeRecorder
 from ai_pr_review.vcs.marker import (
+    BLOCKERS_SENTINEL,
     INLINE_MARKER_HIDDEN,
     SKIP_MARKER_HIDDEN,
     SUMMARY_MARKER_HIDDEN_PREFIX,
@@ -88,11 +89,11 @@ from ai_pr_review.vcs.marker import (
     build_usage_block,
     build_verdicts_marker,
     extract_acks,
-    extract_blockers,
     extract_id_map,
     extract_summary_sha,
     extract_verdicts,
     has_skip_marker,
+    read_blockers,
 )
 from ai_pr_review.vcs.protocol import (
     DiffContext,
@@ -1224,6 +1225,17 @@ class BitbucketProvider:
                     extract_acks(existing_body) if existing_body else frozenset()
                 )
 
+        # GHSA-r6qw-75pj-xmjm: keep the earlier blockers in a hidden marker with
+        # its own reserve. When this run could not read them, carry the last
+        # known set forward unchanged. The visible notice cannot do this alone:
+        # the unknown notice replaces it, and a body that is too large drops it.
+        if UNKNOWN_NOTICE in usage_warning:
+            blocker_items = _carried_blocker_items(existing_body)
+        else:
+            blocker_items = tuple(scan_body(usage_warning))
+        blockers_marker = build_blockers_marker(blocker_items) if blocker_items else ""
+        blockers_marker_reserve = len(blockers_marker.encode("utf-8")) + 2 if blockers_marker else 0
+
         acks_marker = ""
         if acks_marker_ids is not None:
             try:
@@ -1237,7 +1249,8 @@ class BitbucketProvider:
         acks_marker_reserve = acks_marker_bytes + 2 if acks_marker else 0
         if (
             acks_marker
-            and marker_reserve + verdicts_marker_reserve + acks_marker_reserve
+            and marker_reserve + verdicts_marker_reserve + blockers_marker_reserve
+            + acks_marker_reserve
             > _MAX_BITBUCKET_BODY_SIZE - _MIN_BODY_BYTES
         ):
             _log.warning(
@@ -1254,19 +1267,6 @@ class BitbucketProvider:
             )
             acks_marker = ""
             acks_marker_reserve = 0
-
-        # GHSA-r6qw-75pj-xmjm: keep the earlier blockers in a hidden marker with
-        # its own reserve. When this run could not read them, carry the last
-        # known set forward unchanged. The visible notice cannot do this alone:
-        # the unknown notice replaces it, and a body that is too large drops it.
-        if UNKNOWN_NOTICE in usage_warning:
-            blocker_items = extract_blockers(existing_body)
-        else:
-            blocker_items = tuple(scan_body(usage_warning))
-        blockers_marker = build_blockers_marker(blocker_items) if blocker_items else ""
-        blockers_marker_reserve = len(blockers_marker.encode("utf-8")) + 2 if blockers_marker else 0
-        # Counted with the acks reserve, so every later size sum includes it.
-        acks_marker_reserve += blockers_marker_reserve
 
         # Reserve room for the usage block too, and append it after
         # truncation rather than embedding it in `body` beforehand (#728) --
@@ -1295,6 +1295,7 @@ class BitbucketProvider:
         usage_block_reserve = usage_block_bytes + 2
         if (
             marker_reserve + verdicts_marker_reserve + acks_marker_reserve
+            + blockers_marker_reserve
             + usage_block_reserve
             > _MAX_BITBUCKET_BODY_SIZE - _MIN_BODY_BYTES
         ):
@@ -1321,6 +1322,7 @@ class BitbucketProvider:
         usage_warning_reserve = usage_warning_bytes + 2 if usage_warning else 0
         if usage_warning and (
             marker_reserve + verdicts_marker_reserve + acks_marker_reserve
+            + blockers_marker_reserve
             + usage_block_reserve + usage_warning_reserve
             > _MAX_BITBUCKET_BODY_SIZE - _MIN_BODY_BYTES
         ):
@@ -1340,6 +1342,7 @@ class BitbucketProvider:
             - marker_reserve
             - verdicts_marker_reserve
             - acks_marker_reserve
+            - blockers_marker_reserve
             - usage_block_reserve
             - usage_warning_reserve,
         )
@@ -1523,9 +1526,13 @@ class BitbucketProvider:
         if not comments:
             return PriorBlockers()
         body = _comment_body(comments[0])
+        marker_items, marker_corrupt = read_blockers(body)
+        if marker_corrupt:
+            _log.warning("bitbucket: the blockers marker is damaged, APPROVE is blocked")
+            return PriorBlockers.unknown()
         return PriorBlockers(
             blockers=collect_prior_blockers(
-                body_items=[*scan_body(body), *extract_blockers(body)],
+                body_items=[*scan_body(body), *marker_items],
                 verdicts=extract_verdicts(body),
                 id_map=extract_id_map(body),
             ),
@@ -1997,6 +2004,21 @@ def _extract_walkthrough(existing_body: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _carried_blocker_items(body: str) -> tuple[tuple[int, str], ...]:
+    """Earlier blockers to carry when a run cannot read its state (GHSA-r6qw-75pj-xmjm).
+
+    Joins the blockers marker with the notice and bullets that `scan_body` reads,
+    so the first run after an upgrade, which has no marker yet, loses nothing.
+    A damaged marker adds the sentinel: some blockers may be lost, and the
+    sentinel keeps blocking until a full run clears it.
+    """
+    marker_items, corrupt = read_blockers(body)
+    items = {*marker_items, *scan_body(body)}
+    if corrupt:
+        items.add(BLOCKERS_SENTINEL)
+    return tuple(sorted(items))
+
+
 def _post_summary_impl(
     provider: BitbucketProvider, summary_body: str, head_sha: str
 ) -> SummaryResult:
@@ -2006,7 +2028,23 @@ def _post_summary_impl(
         )
 
     marker = build_summary_marker(head_sha, hidden=True)
-    truncated = truncate_body(summary_body, limit=_MAX_BITBUCKET_BODY_SIZE)
+    # Read the earlier state first, so the body can leave room for the blockers marker.
+    existing_list = provider._list_summary_comments()
+    prior_blockers: tuple[tuple[int, str], ...] = ()
+    if existing_list:
+        prior_blockers = _carried_blocker_items(_comment_body(existing_list[0]))
+    blockers_reserve = (
+        len(build_blockers_marker(prior_blockers).encode("utf-8")) + 2 if prior_blockers else 0
+    )
+    # `truncate_body` adds a trailer of about 150 bytes after the cut, so allow 400.
+    overhead = len(marker.encode("utf-8")) + len(_FOOTER.encode("utf-8")) + 400
+    # With no earlier blockers the limit stays as it was before this reserve existed.
+    summary_limit = (
+        max(0, _MAX_BITBUCKET_BODY_SIZE - blockers_reserve - overhead)
+        if prior_blockers
+        else _MAX_BITBUCKET_BODY_SIZE
+    )
+    truncated = truncate_body(summary_body, limit=summary_limit)
     body = f"{marker}\n{truncated}\n\n{_FOOTER}"
 
     # Carry forward the id-map/verdicts/acks hidden markers from whatever
@@ -2028,13 +2066,11 @@ def _post_summary_impl(
     # post_findings (later in the same call chain, same run) to read and
     # re-derive its own authoritative versions from them -- it is never the
     # last word on their contents.
-    existing_list = provider._list_summary_comments()
     if existing_list:
         prior_body = _comment_body(existing_list[0])
         prior_id_map = extract_id_map(prior_body)
         prior_verdicts = extract_verdicts(prior_body)
         prior_acks = extract_acks(prior_body)
-        prior_blockers = extract_blockers(prior_body)
 
         def _carry(id_map_to_carry: dict[str, int]) -> str:
             carried = ""
@@ -2089,6 +2125,17 @@ def _post_summary_impl(
                     "for %s/%s PR #%s",
                     provider.config.workspace, provider.config.repo_slug, provider.config.pr_id,
                 )
+            elif prior_blockers:
+                # The blocker state must never be dropped. The body left room for
+                # it, so this means the budget is too small. Fail loudly and
+                # leave the earlier comment as it is.
+                _log.error(
+                    "bitbucket: no room for the blockers marker in the summary for %s/%s PR #%s",
+                    provider.config.workspace, provider.config.repo_slug, provider.config.pr_id,
+                )
+                err = "post_summary: no room for the blockers marker, summary not written"
+                provider._errors.append(err)
+                return SummaryResult(comment_id=None, created=False, updated=False, error=err)
             else:
                 # This is an intermediate write, not the final one -- degrade
                 # by omitting the carry-forward rather than failing the PUT

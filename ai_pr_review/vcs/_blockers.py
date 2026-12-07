@@ -2,10 +2,13 @@
 
 An incremental run reviews only the newest commits. A High or Critical
 finding from an earlier run must still block APPROVE, and still drive the
-`AI_FAIL_ON_FINDINGS` exit code, until it is cleared. On GitHub and
-Bitbucket only a maintainer verdict clears it (`dismiss`, `false-positive`,
-`wont-fix` or `fixed`). GitLab has no verdict system, so there an unresolved
-bot discussion is what counts as open.
+`AI_FAIL_ON_FINDINGS` exit code, until it is cleared. On GitHub only a
+verdict clears it (`dismiss`, `false-positive`, `wont-fix` or `fixed`). On
+Bitbucket a verdict clears it when `AI_BITBUCKET_VERDICTS=true`. With the
+default `false`, a full review that covers the file and reports nothing in it
+clears it (`drop_rereviewed`). GitLab has no verdict system, so there an
+unresolved bot discussion is what counts as open, and a finding that only the
+summary lists keeps blocking.
 
 This module holds the provider-neutral parts:
 
@@ -28,6 +31,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ai_pr_review.vcs._body import sanitize_bullet_text
+from ai_pr_review.vcs.marker import BLOCKERS_SENTINEL
 
 BLOCKING_SEVERITIES: frozenset[str] = frozenset({"Critical", "High"})
 # "recurred" is a tombstone that cancels an earlier "fixed", so it does not clear.
@@ -283,9 +287,21 @@ def drop_rereviewed(
     later edits can move the code, so a nearby line number does not say that the
     finding is gone. Any finding in the same file keeps the blocker. The caller
     passes every finding before the confidence, suppression and judge steps.
-    A blocker with no single path and line, and an unknown state, stay. The model can miss a real finding on a re-review. That is the cost
-    of having no verdict command, and the docs say so.
+    A blocker with no single path and line stays, and so does an unknown state.
+    The model can miss a real finding on a re-review. That is the cost of having
+    no verdict command, and the docs say so. Narrowing the rule is open (see
+    the v2.26.0 known limits).
+
+    The sentinel (`BLOCKERS_SENTINEL`, finding id 0) is different. It stands for
+    entries that the marker could not hold or could not read. A full run with a
+    known state drops it for every provider. If the entries overflow the marker
+    again, `build_blockers_marker` adds it back.
     """
+    if prior.known and scope.full and any(b.finding_id == BLOCKERS_SENTINEL[0] for b in prior.blockers):
+        prior = PriorBlockers(
+            blockers=tuple(b for b in prior.blockers if b.finding_id != BLOCKERS_SENTINEL[0]),
+            known=True, hint=prior.hint, clears_on_rereview=prior.clears_on_rereview,
+        )
     if not prior.known or not prior.clears_on_rereview or not prior.blockers:
         return prior
     if not scope.full:

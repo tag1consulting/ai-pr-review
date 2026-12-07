@@ -391,14 +391,16 @@ class _BbStore:
         return httpx.Response(200, json={})
 
 
-def _bb_run(store: _BbStore, usage_warning: str, *, verdicts: bool = False) -> BitbucketProvider:
+def _bb_run(
+    store: _BbStore, usage_warning: str, *, verdicts: bool = False, summary_text: str = "## AI Review\n\nwalkthrough"
+) -> BitbucketProvider:
     from ai_pr_review.vcs.protocol import DiffContext
 
     cfg = BitbucketConfig(workspace="ws", repo_slug="repo", pr_id=7, email="x@y",
                           api_token="t", verdicts=verdicts)
     prov = BitbucketProvider(config=cfg, client=_client(store.handler, "https://api.bitbucket.org/2.0"))
     head = "a" * 40
-    summary = prov.post_summary("## AI Review\n\nwalkthrough", head)
+    summary = prov.post_summary(summary_text, head)
     assert summary.ok, summary.error
     result = prov.post_findings([], DiffContext(diff_text=_DIFF_DB, head_sha=head), event="COMMENT",
                                 usage_warning=usage_warning)
@@ -455,3 +457,92 @@ def test_blockers_marker_past_the_cap_keeps_a_sentinel_that_blocks() -> None:
     out = extract_blockers(build_blockers_marker(items))
     assert (0, "Critical") in out
     assert len(out) <= 100
+
+
+def _bb_reader(store: _BbStore) -> BitbucketProvider:
+    cfg = BitbucketConfig(workspace="ws", repo_slug="repo", pr_id=7, email="x@y", api_token="t",
+                          verdicts=False)
+    return BitbucketProvider(config=cfg, client=_client(store.handler, "https://api.bitbucket.org/2.0"))
+
+
+def test_blockers_marker_holds_exactly_the_cap_without_a_sentinel() -> None:
+    from ai_pr_review.vcs.marker import build_blockers_marker, extract_blockers
+
+    at_cap = extract_blockers(build_blockers_marker([(i, "High") for i in range(1, 101)]))
+    assert len(at_cap) == 100 and (0, "Critical") not in at_cap
+    over = extract_blockers(build_blockers_marker([(i, "High") for i in range(1, 102)]))
+    assert len(over) == 100 and (0, "Critical") in over
+
+
+def test_blockers_marker_keeps_valid_entries_next_to_a_bad_one_and_flags_it() -> None:
+    import base64
+    import json as _json
+
+    from ai_pr_review.vcs.marker import (
+        BLOCKERS_MARKER_HIDDEN_PREFIX,
+        extract_blockers,
+        read_blockers,
+    )
+
+    raw = base64.b64encode(_json.dumps([[4, "High"], [1, "Low"], [2, "Critical"]]).encode()).decode()
+    body = f"{BLOCKERS_MARKER_HIDDEN_PREFIX}{raw})"
+    assert extract_blockers(body) == ((4, "High"), (2, "Critical"))
+    assert read_blockers(body)[1] is True
+    assert read_blockers("no marker here") == ((), False)
+
+
+def test_bitbucket_first_unknown_run_after_upgrade_keeps_the_notice_blockers() -> None:
+    from ai_pr_review.vcs._blockers import UNKNOWN_NOTICE
+
+    notice = render_notice(PriorBlockers(blockers=(PriorBlocker(severity="High", finding_id=5),)))
+    # The earlier comment has the visible notice and no marker, as before the upgrade.
+    store = _BbStore(_bb_summary("## AI Review\n\n" + notice)["content"]["raw"])
+    _bb_run(store, UNKNOWN_NOTICE)
+    after = _bb_reader(store).prior_blocking_findings()
+    assert after.known is True
+    assert [(b.label, b.severity) for b in after.blockers] == [("F5", "High")]
+
+
+def test_bitbucket_oversized_summary_on_an_unknown_run_keeps_the_blockers_marker() -> None:
+    from ai_pr_review.vcs._blockers import UNKNOWN_NOTICE
+    from ai_pr_review.vcs.bitbucket import _MAX_BITBUCKET_BODY_SIZE
+
+    notice = render_notice(PriorBlockers(blockers=(PriorBlocker(severity="Critical", finding_id=9),)))
+    store = _BbStore(_bb_summary("## AI Review\n\n" + notice)["content"]["raw"])
+    _bb_run(store, notice)
+    _bb_run(store, UNKNOWN_NOTICE, summary_text="## AI Review\n\n" + "word " * 60000)
+    assert len(store.raw.encode("utf-8")) <= _MAX_BITBUCKET_BODY_SIZE + 2000
+    after = _bb_reader(store).prior_blocking_findings()
+    assert [(b.label, b.severity) for b in after.blockers] == [("F9", "Critical")]
+
+
+def test_bitbucket_damaged_blockers_marker_reads_as_unknown() -> None:
+    from ai_pr_review.vcs.marker import BLOCKERS_MARKER_HIDDEN_PREFIX
+
+    store = _BbStore(_bb_summary("## AI Review\n\nbody\n\n" + f"{BLOCKERS_MARKER_HIDDEN_PREFIX}AAAA)")["content"]["raw"])
+    assert _bb_reader(store).prior_blocking_findings().known is False
+
+
+def test_bitbucket_unknown_run_over_a_damaged_marker_writes_the_sentinel() -> None:
+    from ai_pr_review.vcs._blockers import UNKNOWN_NOTICE
+    from ai_pr_review.vcs.marker import BLOCKERS_MARKER_HIDDEN_PREFIX
+
+    store = _BbStore(_bb_summary("## AI Review\n\nbody\n\n" + f"{BLOCKERS_MARKER_HIDDEN_PREFIX}AAAA)")["content"]["raw"])
+    _bb_run(store, UNKNOWN_NOTICE)
+    after = _bb_reader(store).prior_blocking_findings()
+    assert after.known is True
+    assert [b.finding_id for b in after.blockers] == [0]
+
+
+def test_the_sentinel_clears_only_on_a_full_run_with_a_known_state() -> None:
+    from ai_pr_review.vcs._blockers import drop_rereviewed
+
+    sentinel = PriorBlocker(severity="Critical", finding_id=0)
+    real = PriorBlocker(severity="High", finding_id=3)
+    state = PriorBlockers(blockers=(sentinel, real), clears_on_rereview=False)
+    full = StaleScope.from_diff(_DIFF_DB, full=True)
+    inc = StaleScope.from_diff(_DIFF_DB, full=False)
+    assert drop_rereviewed(state, full, []).blockers == (real,)
+    assert drop_rereviewed(state, inc, []).blockers == (sentinel, real)
+    unknown = drop_rereviewed(PriorBlockers.unknown(), full, [])
+    assert unknown.known is False
