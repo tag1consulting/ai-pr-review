@@ -35,6 +35,9 @@ def _make_provider(
     rec = _Recorder()
 
     def _wrap(request: httpx.Request) -> httpx.Response:
+        # The command is refused for the PR author, so the provider reads the author first.
+        if request.method == "GET" and request.url.path == "/repos/o/r/pulls/1":
+            return httpx.Response(200, json={"user": {"login": "pr-author"}})
         rec.calls.append((request.method, str(request.url), None))
         return handler(request)
 
@@ -81,6 +84,8 @@ def test_body_finding_writes_feedback_and_echoes_reply(monkeypatch) -> None:
                 200,
                 json=[{"id": 1, "state": "COMMENTED", "user": {"login": "github-actions[bot]"}, "body": review_body}],
             )
+        if req.method == "PUT" and req.url.path.endswith("/reviews/1"):
+            return httpx.Response(200, json={})
         return httpx.Response(404)
 
     provider, _ = _make_provider(handler)

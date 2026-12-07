@@ -150,9 +150,12 @@ def test_the_pr_author_cannot_approve_their_own_pr_through_an_inline_dismiss(act
                                   approve_allowed=True)
     assert world.approvals == []
     assert result.pr_approved is False
-    # The dismiss itself still runs: the thread is resolved and the cleared review is dismissed.
-    assert result.thread_resolved is True and result.review_dismissed is True
-    assert "author" in result.reply and "approved" not in result.reply.replace("not approved", "")
+    # A refused author changes nothing: no resolve, no dismissal, no verdict, no feedback.
+    assert result.verdict_refused is True and result.acted is False and result.feedback_eligible is False
+    assert result.thread_resolved is False and result.review_dismissed is False
+    assert world.dismissals == 0 and world.review_puts == []
+    assert "pull request author cannot clear a finding" in result.reply
+    assert "nothing was changed" in result.reply
 
 
 def test_the_pr_author_cannot_approve_their_own_pr_through_a_finding_id() -> None:
@@ -160,7 +163,9 @@ def test_the_pr_author_cannot_approve_their_own_pr_through_a_finding_id() -> Non
     world = _World(pr_author="bob", body=body)
     result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="dismiss", approve_allowed=True)
     assert world.approvals == []
-    assert result.pr_approved is False and result.thread_resolved is True
+    assert result.pr_approved is False and result.thread_resolved is False
+    assert result.verdict_refused is True and result.acted is False and result.feedback_eligible is False
+    assert world.dismissals == 0 and world.review_puts == []
 
 
 _FP = "security-reviewer|api.py|10|abc123456789"
@@ -187,8 +192,11 @@ def test_the_pr_author_verdict_is_not_recorded_through_an_inline_reply(command: 
 
 def test_an_unreadable_pr_author_records_no_verdict() -> None:
     world = _World(pr_status=500, body=_VERDICT_BODY)
-    dismiss_by_finding_id(_provider(world.handler), 4, actor="alice", command="dismiss")
-    assert world.review_puts == []
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="alice", command="dismiss")
+    assert world.review_puts == [] and world.dismissals == 0
+    assert result.verdict_refused is True and result.feedback_eligible is False
+    assert "could not read the pull request author" in result.reply
+    assert "cannot clear a finding" not in result.reply
 
 
 @pytest.mark.parametrize("command", ["dismiss", "fixed"])
@@ -369,3 +377,33 @@ def test_the_facts_make_no_permission_request_for_owner_or_member(association: s
 
     facts = _provider(handler, pr_number=7).get_fork_gate_facts(SHA_A, APPROVAL_CONTEXT, read_approval=False)
     assert facts is not None and paths == ["/repos/o/r/pulls/7"]
+
+
+@pytest.mark.parametrize("command", ["dismiss", "fixed"])
+def test_a_refused_author_command_is_not_feedback_eligible_and_does_nothing(command: str) -> None:
+    world = _World(pr_author="bob", body=_VERDICT_BODY)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command=command)
+    assert result.verdict_refused is True
+    assert result.acted is False and result.feedback_eligible is False
+    assert world.dismissals == 0 and world.review_puts == [] and world.approvals == []
+
+
+def test_an_unsaved_verdict_is_reported_not_claimed() -> None:
+    world = _World(pr_author="bob", body=_VERDICT_BODY)
+
+    def failing_put(req: httpx.Request) -> httpx.Response:
+        if req.method == "PUT" and req.url.path.endswith("/reviews/41"):
+            return httpx.Response(500, text="boom")
+        return world.handler(req)
+
+    result = dismiss_by_finding_id(_provider(failing_put), 4, actor="alice", command="dismiss")
+    assert result.verdict_refused is False
+    assert "verdict could not be saved" in result.reply
+    assert "suppressed on future review runs" not in result.reply
+
+
+def test_a_saved_verdict_keeps_the_suppression_wording() -> None:
+    world = _World(pr_author="bob", body=_VERDICT_BODY)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="alice", command="dismiss")
+    assert len(world.review_puts) == 1
+    assert "verdict could not be saved" not in result.reply

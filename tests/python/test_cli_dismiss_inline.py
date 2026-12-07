@@ -33,6 +33,9 @@ def _make_provider(
     rec = _Recorder()
 
     def _wrap(request: httpx.Request) -> httpx.Response:
+        # The command is refused for the PR author, so the provider reads the author first.
+        if request.method == "GET" and request.url.path == "/repos/o/r/pulls/1":
+            return httpx.Response(200, json={"user": {"login": "pr-author"}})
         body = None
         if request.content:
             try:
