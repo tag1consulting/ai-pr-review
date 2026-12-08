@@ -648,3 +648,48 @@ def test_approval_ceiling_comment_forces_approve_allowed_false(monkeypatch) -> N
 def test_approval_ceiling_approve_leaves_approve_allowed_true(monkeypatch) -> None:
     """Control: the default ceiling preserves --approve-allowed's own value."""
     assert _run_dismiss_capturing_approve_allowed(monkeypatch, "approve") is True
+
+
+def test_a_refused_pr_author_command_gets_a_notice_on_stderr(monkeypatch) -> None:
+    f = _finding("style issue", source="phpcs", file="legacy.py", line=5)
+    review_body = "### Findings not attached to specific lines\n\n" + format_body_finding(f, finding_id=3) + "\n"
+    writes: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET" and "/reviews" in str(req.url):
+            return httpx.Response(
+                200,
+                json=[{"id": 1, "state": "COMMENTED", "user": {"login": "github-actions[bot]"}, "body": review_body}],
+            )
+        writes.append(f"{req.method} {req.url}")
+        return httpx.Response(200, json={})
+
+    provider, _ = _make_provider(handler)
+    monkeypatch.setattr(vcs_module, "provider_from_env", lambda: provider)
+
+    args = _base_args(3, feedback_loop=False)
+    args[args.index("alice")] = "pr-author"
+    result = CliRunner().invoke(cli, args)
+
+    # The workflow reads only done and confused, so the reaction stays "confused".
+    # The notice is what tells a refusal from a miss in the run log.
+    assert "::notice::reaction=confused" in result.stderr
+    assert "::notice::dismiss: refused" in result.stderr
+    assert "::notice::dismiss: refused" not in result.stdout
+    assert "pull request author cannot clear a finding" in result.stdout
+    assert writes == []
+
+
+def test_a_genuine_miss_has_no_refusal_notice(monkeypatch) -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET" and "/reviews" in str(req.url):
+            return httpx.Response(200, json=[])
+        return httpx.Response(404)
+
+    provider, _ = _make_provider(handler)
+    monkeypatch.setattr(vcs_module, "provider_from_env", lambda: provider)
+
+    result = CliRunner().invoke(cli, _base_args(999))
+
+    assert "::notice::reaction=confused" in result.stderr
+    assert "refused" not in result.stderr

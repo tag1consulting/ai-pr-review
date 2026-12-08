@@ -1160,14 +1160,16 @@ def _build_github_provider_or_exit(command_label: str) -> GitHubProvider:
     help="Whether the actor is trusted to trigger the PR-wide auto-approve "
     "escalation (issue #590) when this call clears the last active finding "
     "(defaults to SLASH_APPROVE_ALLOWED env var). The calling workflow "
-    "sets this for org members (verified with the API), a tighter bar than "
-    "plain dismiss, which also admits users with write access. When false, "
-    "dismissal still happens normally; only the extra approve step is "
-    "skipped. Always forced False for `fixed` regardless of this flag -- a "
+    "sets this for org members with write access (verified with the API), a "
+    "tighter bar than plain dismiss, which admits any user with write access. "
+    "When false, dismissal still happens normally; only the extra approve step "
+    "is skipped. Always forced False for `fixed` regardless of this flag -- a "
     "fix claim is not a maintainer verdict and must not trigger approval. "
-    "Even when true, the engine refuses the approve step when --actor is the "
-    "PR author, and pins the APPROVE to the reviewed commit "
-    "(GHSA-w78g-2cr2-mhpm).",
+    "Even when true, the engine refuses the approve step while an earlier High "
+    "or Critical finding has no verdict, or when it cannot read them, and pins "
+    "the APPROVE to the reviewed commit (GHSA-w78g-2cr2-mhpm, "
+    "GHSA-r6qw-75pj-xmjm). A command from the PR author is refused before "
+    "this step.",
 )
 @click.option(
     "--feedback-write-allowed",
@@ -1287,6 +1289,14 @@ def dismiss(
     # finding and would otherwise make a successful command look identical to
     # a miss only by coincidence of which fields happen to be non-empty.
     click.echo(f"::notice::reaction={'done' if result.acted else 'confused'}", err=True)
+    if result.verdict_refused:
+        # Same "confused" reaction as a miss (the workflow reads only done and
+        # confused), so the run log is where a refusal differs from a miss.
+        click.echo(
+            "::notice::dismiss: refused, the PR author cannot clear a finding "
+            "or the author could not be read. Nothing was changed.",
+            err=True,
+        )
     for error in result.errors:
         logger.warning("dismiss: %s", error)
         click.echo(f"::warning::dismiss: {error}", err=True)
@@ -1365,14 +1375,16 @@ def dismiss(
     help="Whether the actor is trusted to trigger the PR-wide auto-approve "
     "escalation (issue #590) when this call clears the last active finding "
     "(defaults to SLASH_APPROVE_ALLOWED env var). The calling workflow "
-    "sets this for org members (verified with the API), a tighter bar than "
-    "plain dismiss, which also admits users with write access. When false, "
-    "dismissal still happens normally; only the extra approve step is "
-    "skipped. Always forced False for `fixed` regardless of this flag -- a "
+    "sets this for org members with write access (verified with the API), a "
+    "tighter bar than plain dismiss, which admits any user with write access. "
+    "When false, dismissal still happens normally; only the extra approve step "
+    "is skipped. Always forced False for `fixed` regardless of this flag -- a "
     "fix claim is not a maintainer verdict and must not trigger approval. "
-    "Even when true, the engine refuses the approve step when --actor is the "
-    "PR author, and pins the APPROVE to the reviewed commit "
-    "(GHSA-w78g-2cr2-mhpm).",
+    "Even when true, the engine refuses the approve step while an earlier High "
+    "or Critical finding has no verdict, or when it cannot read them, and pins "
+    "the APPROVE to the reviewed commit (GHSA-w78g-2cr2-mhpm, "
+    "GHSA-r6qw-75pj-xmjm). A command from the PR author is refused before "
+    "this step.",
 )
 @click.option(
     "--enable-feedback-loop",
@@ -1478,6 +1490,12 @@ def dismiss_inline(
     )
 
     click.echo(f"::notice::reaction={'done' if result.acted else 'confused'}", err=True)
+    if result.verdict_refused:
+        click.echo(
+            "::notice::dismiss-inline: refused, the PR author cannot clear a finding "
+            "or the author could not be read. Nothing was changed.",
+            err=True,
+        )
     for error in result.errors:
         logger.warning("dismiss-inline: %s", error)
         click.echo(f"::warning::dismiss-inline: {error}", err=True)

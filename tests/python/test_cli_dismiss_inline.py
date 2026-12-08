@@ -537,7 +537,7 @@ def test_wont_fix_command_dismisses_review_same_as_dismiss(monkeypatch) -> None:
 
 def test_approve_allowed_flag_triggers_pr_approval(monkeypatch) -> None:
     """End-to-end CLI proof that `--approve-allowed true` (as the workflow
-    would pass via SLASH_APPROVE_ALLOWED for an OWNER/MEMBER actor) reaches
+    would pass via SLASH_APPROVE_ALLOWED for an org member with write access) reaches
     the PR-wide approve path and the CLI reports it in the reply and the
     reaction marker."""
     our_body = f"[High] leak\n{INLINE_MARKER}"
@@ -740,7 +740,7 @@ def test_fixed_never_approves_even_with_approve_allowed_true(monkeypatch) -> Non
     """Regression guard for the central design decision behind `fixed`: it
     must never trigger the PR-wide auto-approve escalation, even when the
     calling workflow passes --approve-allowed true (as it would for an
-    OWNER/MEMBER actor on dismiss/false-positive/wont-fix). A `fixed` claim
+    org member with write access on dismiss/false-positive/wont-fix). A `fixed` claim
     is not a maintainer verdict on the finding -- approval should come from
     the next review cycle re-running against the new commit, not from this
     command. This is the same fixture as
@@ -1357,3 +1357,29 @@ def test_dedup_key_finding_id_from_body_prevents_cross_finding_collision(monkeyp
     assert len(appended) == 2
     assert appended[0].extras.get("finding_id") == 7
     assert appended[1].extras.get("finding_id") == 8
+
+
+def test_a_refused_pr_author_inline_command_gets_a_notice_on_stderr(monkeypatch) -> None:
+    our_body = f"[High] leak\n{INLINE_MARKER}"
+    nodes = [_inline_thread("T1", resolved=False, body=our_body, comment_db_id=55, review_db_id=41)]
+    writes: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "POST" and str(req.url).endswith("/graphql"):
+            if "resolveReviewThread" in _json.loads(req.content).get("query", ""):
+                writes.append("resolve")
+            return httpx.Response(200, json=_threads_response(nodes))
+        writes.append(f"{req.method} {req.url}")
+        return httpx.Response(200, json={})
+
+    provider, _ = _make_provider(handler)
+    monkeypatch.setattr(vcs_module, "provider_from_env", lambda: provider)
+
+    args = _base_args(55, review_id=41)
+    args[args.index("alice")] = "pr-author"
+    result = CliRunner().invoke(cli, args)
+
+    assert "::notice::reaction=confused" in result.stderr
+    assert "::notice::dismiss-inline: refused" in result.stderr
+    assert "::notice::dismiss-inline: refused" not in result.stdout
+    assert writes == []

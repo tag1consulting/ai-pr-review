@@ -416,9 +416,14 @@ def _record_verdict(
     """
     from ai_pr_review.vcs._canonical import merge_verdicts, select_canonical
 
+    # The reply tells the actor to see the run log, so each skip logs a cause.
     if fingerprint is None:
+        _warn_verdict_failure(
+            f"skipping '{verdict}' verdict: the finding has no fingerprint in the review bodies"
+        )
         return False
     if not reviews:
+        _warn_verdict_failure(f"skipping '{verdict}' verdict: no bot review to write it to")
         return False
     canonical = select_canonical(reviews)
     if canonical is None:
@@ -569,6 +574,35 @@ _SELF_APPROVE_NOTE = (
     " The pull request author cannot approve their own pull request, so the PR was not approved."
 )
 _FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
+_BLOCKERS_UNREADABLE_NOTE = (
+    " The earlier findings could not be read, so the PR was not approved."
+)
+
+
+def _open_blockers_note(
+    provider: GitHubProvider,
+    reviews: Sequence[dict[str, Any]],
+    threads: Sequence[dict[str, Any]],
+    *,
+    list_failed: bool,
+) -> str:
+    """A reply note when an earlier High or Critical finding still blocks
+    approval, else "". Fails closed: a failed review list or any error while
+    reading the blockers returns the unreadable note."""
+    if list_failed:
+        return _BLOCKERS_UNREADABLE_NOTE
+    try:
+        blockers = provider._prior_blockers_from(reviews, threads)
+    except Exception as exc:  # noqa: BLE001 -- fail closed on any error
+        _log.warning("dismiss: could not read earlier findings, so approve is refused: %s", exc)
+        return _BLOCKERS_UNREADABLE_NOTE
+    if not blockers:
+        return ""
+    labels = ", ".join(f"{b.label} ({b.severity})" for b in blockers)
+    return (
+        f" Earlier High or Critical findings are still open ({labels}), "
+        "so the PR was not approved. Only a verdict clears one."
+    )
 
 
 def _reviewed_commit(reviews: Sequence[dict[str, Any]]) -> str | None:
@@ -613,8 +647,8 @@ def _approve_if_pr_fully_resolved(
     `approve_allowed` gates the entire operation: callers pass the
     trust-boundary decision (issue #590's tighter bar for the auto-approve
     escalation: organization membership plus write access, stricter than plain
-    dismiss, which needs write access only) in from outside, so this function stays free of any actor/
-    author-association knowledge. When False, this is a cheap no-op
+    dismiss, which needs write access only) in from outside, so this function
+    stays free of any membership or permission lookup. When False, this is a cheap no-op
     (`(False, [])`) — no extra API calls are made for actors who cannot
     trigger this behavior.
 
@@ -648,16 +682,13 @@ def _approve_if_pr_fully_resolved(
     or approves if any bot review fetch/list call fails (fails closed,
     matching `_dismiss_if_all_resolved`'s get_review_state failure handling).
 
-    Scope note: "fully resolved" is measured by unresolved *inline thread*
-    count only, same as `_dismiss_stale_reviews`'s existing PR-wide
-    stale-review cleanup (which also does not check for outstanding
-    body-level findings before dismissing). A CHANGES_REQUESTED review whose
-    only remaining findings are body-level (no backing GraphQL thread) will
-    be treated as clear once its inline threads are resolved. This matches
-    established precedent rather than introducing new behavior; body-level
-    findings require an explicit `F<n>` command to dismiss in the first
-    place, so this is a pre-existing, documented scope boundary, not a gap
-    unique to the approve path.
+    GHSA-r6qw-75pj-xmjm: "fully resolved" is no longer measured by unresolved
+    inline thread count alone. After that count, the step reads the earlier
+    High and Critical findings (`GitHubProvider._prior_blockers_from`, from the
+    reviews and threads already fetched) and refuses while any has no clearing
+    verdict. That covers a body-level finding (no thread), a thread resolved
+    without a verdict, and a verdict that failed to save. The refusal reply
+    names the open findings, or says they could not be read.
     """
     if not approve_allowed:
         return False, [], ""
@@ -668,7 +699,9 @@ def _approve_if_pr_fully_resolved(
     # filtered to a single target_review_id, unlike _dismiss_if_all_resolved).
     unresolved_by_review = count_unresolved_owned_threads(threads, bot_login=None)
 
+    list_errors_before = len(provider._errors)
     reviews = provider.list_bot_reviews()
+    list_failed = len(provider._errors) != list_errors_before
     cr_review_ids = [
         rid
         for r in reviews
@@ -686,6 +719,17 @@ def _approve_if_pr_fully_resolved(
             # At least one CHANGES_REQUESTED review still has our own
             # unresolved findings -- not all-clear PR-wide yet.
             return False, errors, ""
+
+    # GHSA-r6qw-75pj-xmjm: a resolved thread does not clear a High or Critical
+    # finding, only a verdict does. The thread count above misses a body-level
+    # finding, a thread resolved without a verdict, and a verdict that failed
+    # to save. Read the same blockers a review run reads, from the reviews and
+    # threads already fetched, and refuse the approve step while any is open.
+    # An unreadable list or a read error refuses too. It runs before the first
+    # dismissal, so a refusal leaves every review as it was.
+    blocker_note = _open_blockers_note(provider, reviews, threads, list_failed=list_failed)
+    if blocker_note:
+        return False, errors, blocker_note
 
     # GHSA-w78g-2cr2-mhpm: both checks run before the first dismissal, so a
     # refusal leaves every review as it was.
@@ -763,7 +807,8 @@ def dismiss_by_finding_id(
     inline marker (never touch another bot's or human's thread), then dismiss
     that thread's owning review if all of its own threads are now resolved.
     When `approve_allowed` (issue #590's tighter trust gate, decided by the
-    caller from the actor's author association), also checks whether this
+    caller from the organization-membership and write-access checks of the
+    workflow's `authorize` job), also checks whether this
     resolution cleared the *last* active finding PR-wide across all bot
     CHANGES_REQUESTED reviews, and if so submits a fresh APPROVE review. The
     caller must pass `approve_allowed=False` unconditionally for `command=
@@ -1131,7 +1176,8 @@ def dismiss_inline_reply(
     scoping PR-wide.
 
     `approve_allowed` (issue #590's tighter trust gate, decided by the caller
-    from the actor's author association) separately triggers a PR-wide check:
+    from the organization-membership and write-access checks of the
+    workflow's `authorize` job) separately triggers a PR-wide check:
     if this resolution cleared the last active finding across every bot
     CHANGES_REQUESTED review on the PR, a fresh APPROVE review is submitted
     after dismissing the now-clear review(s). This scope is intentionally
