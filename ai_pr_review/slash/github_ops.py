@@ -508,9 +508,16 @@ def _dismiss_if_all_resolved(
     target_review_id: int,
     *,
     dismiss_message: str,
+    threads_failed: bool,
 ) -> tuple[bool, list[str]]:
     """Dismiss target_review_id iff none of its own threads remain unresolved
     AND the review is currently `CHANGES_REQUESTED`.
+
+    `threads_failed` is True when the thread fetch stopped part way, so `threads`
+    can miss an unresolved thread on a later page. The review is then not
+    dismissed: a dismissed `CHANGES_REQUESTED` review no longer blocks a merge.
+    The fetch already logged its error in `provider._errors`, which the callers
+    report, so this returns no error of its own.
 
     The state check (issue #562) matches the earlier inline workflow job's
     `if review_state != CHANGES_REQUESTED: skip` guard, ported here rather
@@ -549,6 +556,8 @@ def _dismiss_if_all_resolved(
     tradeoff being re-examined first.
     """
     errors: list[str] = []
+    if threads_failed:
+        return False, errors
     counts = count_unresolved_owned_threads(threads, bot_login=None)
     if counts.get(target_review_id, 0) > 0:
         return False, errors
@@ -1024,6 +1033,7 @@ def dismiss_by_finding_id(
                 threads,
                 review_id,
                 dismiss_message="Superseded: all findings resolved via slash command.",
+                threads_failed=threads_failed,
             )
             errors.extend(dismiss_errors)
 
@@ -1329,6 +1339,7 @@ def dismiss_inline_reply(
                 threads,
                 target_review_id,
                 dismiss_message="Superseded: all findings resolved via slash command.",
+                threads_failed=threads_failed,
             )
             errors.extend(dismiss_errors)
 

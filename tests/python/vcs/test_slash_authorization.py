@@ -104,7 +104,8 @@ class _World:
 
     def __init__(self, *, pr_author: str = "bob", pr_status: int = 200, review_commit: Any = SHA_REVIEWED,
                  body: str = f"x\n{INLINE_MARKER}", review_body: str | None = None,
-                 review_put_status: int = 200, fail_threads_page2: bool = False) -> None:
+                 review_put_status: int = 200, fail_threads_page2: bool = False,
+                 fail_reviews_page2: bool = False) -> None:
         self.state = "CHANGES_REQUESTED"
         self.pr_author = pr_author
         self.pr_status = pr_status
@@ -115,6 +116,8 @@ class _World:
         self.review_put_status = review_put_status
         # Page 1 of the thread list works and says there is more. Page 2 fails, so the list is partial.
         self.fail_threads_page2 = fail_threads_page2
+        # Page 1 of the review list works and links to page 2, which fails. A blocker on page 2 stays hidden.
+        self.fail_reviews_page2 = fail_reviews_page2
         self.approvals: list[dict[str, Any]] = []
         self.dismissals = 0
         self.review_puts: list[str] = []
@@ -129,7 +132,10 @@ class _World:
         if req.method == "GET" and url.endswith("/reviews/41"):
             return httpx.Response(200, json={"id": 41, "state": self.state})
         if req.method == "GET" and "/reviews" in url:
-            return httpx.Response(200, json=[{
+            if self.fail_reviews_page2 and req.url.params.get("page") == "2":
+                return httpx.Response(500, text="page 2 failed")
+            headers = {"link": f'<{url.split("?")[0]}?page=2>; rel="next"'} if self.fail_reviews_page2 else {}
+            return httpx.Response(200, headers=headers, json=[{
                 "id": 41, "state": self.state, "user": BOT, "body": self.review_body, "commit_id": self.review_commit}])
         if req.method == "POST" and url.endswith("/graphql"):
             query = _json.loads(req.content).get("query", "")
@@ -516,3 +522,33 @@ def test_a_skipped_verdict_write_logs_why(
     with caplog.at_level(logging.WARNING):
         assert _record_verdict(provider, reviews, fingerprint, "dismissed") is False
     assert any(cause in r.getMessage() for r in caplog.records)
+
+
+def test_approve_is_refused_when_the_review_list_is_partial() -> None:
+    # Page 1 shows no open blocker, so only the failed page 2 can account for the refusal.
+    world = _World(pr_author="bob", fail_reviews_page2=True)
+    result = dismiss_inline_reply(_provider(world.handler), 77, None, actor="alice", command="dismiss",
+                                  approve_allowed=True)
+    assert world.approvals == []
+    assert result.pr_approved is False
+    assert "earlier findings could not be read" in result.reply
+
+
+def test_a_partial_thread_list_leaves_the_review_active_through_an_inline_reply() -> None:
+    # The thread on page 1 is resolved, but an unresolved thread on the failed page 2 is invisible.
+    # The review stays CHANGES_REQUESTED, so it keeps blocking the merge.
+    world = _World(pr_author="bob", fail_threads_page2=True)
+    result = dismiss_inline_reply(_provider(world.handler), 77, None, actor="alice", command="dismiss",
+                                  approve_allowed=False)
+    assert result.thread_resolved is True
+    assert world.dismissals == 0 and world.state == "CHANGES_REQUESTED"
+    assert result.review_dismissed is False
+
+
+def test_a_partial_thread_list_leaves_the_review_active_through_a_finding_id() -> None:
+    world = _World(pr_author="bob", body=_HIGH_F4, fail_threads_page2=True)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="alice", command="dismiss",
+                                   approve_allowed=False)
+    assert result.thread_resolved is True
+    assert world.dismissals == 0 and world.state == "CHANGES_REQUESTED"
+    assert result.review_dismissed is False
