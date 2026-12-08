@@ -605,3 +605,26 @@ def test_bitbucket_a_run_without_the_bot_identity_keeps_later_runs_blocked() -> 
     after = BitbucketProvider(config=cfg, client=_client(store.handler, base)).prior_blocking_findings()
     assert after.known is True
     assert [(b.label, b.severity) for b in after.blockers] == [("F0", "Critical")]
+
+
+def test_bitbucket_a_run_with_the_bot_identity_adds_no_sentinel_when_nothing_was_carried() -> None:
+    from ai_pr_review.vcs._blockers import UNKNOWN_NOTICE
+    from ai_pr_review.vcs.protocol import DiffContext
+
+    # The earlier comment has no blockers and the identity resolves. An unknown notice alone must not plant F0,
+    # or every later run on this PR would stay blocked.
+    store = _BbStore(_bb_summary("## AI Review\n\nearlier walkthrough")["content"]["raw"])
+    cfg = BitbucketConfig(workspace="ws", repo_slug="repo", pr_id=7, email="x@y", api_token="t",
+                          verdicts=False)
+    base = "https://api.bitbucket.org/2.0"
+    run = BitbucketProvider(config=cfg, client=_client(store.handler, base))
+    head = "a" * 40
+    summary = run.post_summary("## AI Review\n\nwalkthrough", head)
+    assert summary.ok, summary.error
+    result = run.post_findings([], DiffContext(diff_text=_DIFF_DB, head_sha=head), event="COMMENT",
+                               usage_warning=UNKNOWN_NOTICE, summary_comment_id=summary.comment_id)
+    assert result.ok, result.error
+    assert "F0" not in store.raw
+    after = BitbucketProvider(config=cfg, client=_client(store.handler, base)).prior_blocking_findings()
+    assert after.known is True
+    assert after.blockers == ()
