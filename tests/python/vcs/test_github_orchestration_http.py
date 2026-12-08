@@ -1457,7 +1457,7 @@ def test_dismiss_inline_reply_no_approve_when_other_cr_review_still_open() -> No
 def test_dismiss_inline_reply_no_approve_when_not_allowed() -> None:
     """Trust gate: even when clearing the last active finding PR-wide,
     approve_allowed=False (the default, and what a COLLABORATOR-level actor
-    gets per the workflow's tighter OWNER/MEMBER bar for auto-approve) must
+    gets per the workflow's tighter org-member-with-write bar for auto-approve) must
     skip the approve step entirely -- no extra list_bot_reviews call, no
     APPROVE POST -- while the ordinary dismiss still proceeds via the
     existing per-review path."""
