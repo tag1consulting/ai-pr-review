@@ -628,3 +628,21 @@ def test_bitbucket_a_run_with_the_bot_identity_adds_no_sentinel_when_nothing_was
     after = BitbucketProvider(config=cfg, client=_client(store.handler, base)).prior_blocking_findings()
     assert after.known is True
     assert after.blockers == ()
+
+
+def test_bitbucket_reads_the_blockers_of_every_summary_comment_after_an_identity_failure() -> None:
+    from ai_pr_review.vcs._blockers import drop_rereviewed
+    from ai_pr_review.vcs.marker import build_blockers_marker
+
+    # A run without the bot identity wrote a new comment (newest, id 2) with only the sentinel.
+    # The older comment (id 1) still holds the real blocker, and nothing has deleted it yet.
+    newest = _bb_summary("## AI Review\n\nwalkthrough\n" + build_blockers_marker(((0, "Critical"),)))
+    newest["id"] = 2
+    older = _bb_summary("## AI Review\n\n" + render_notice(
+        PriorBlockers(blockers=(PriorBlocker(severity="High", finding_id=5),))))
+    prior = _bitbucket([newest, older], verdicts=False).prior_blocking_findings()
+    assert prior.known is True
+    assert sorted((b.label, b.severity) for b in prior.blockers) == [("F0", "Critical"), ("F5", "High")]
+    # A full run drops the sentinel. F5 has no path, so it stays and APPROVE stays blocked.
+    after = drop_rereviewed(prior, StaleScope.from_diff(_DIFF_DB, full=True), [])
+    assert [(b.label, b.severity) for b in after.blockers] == [("F5", "High")]

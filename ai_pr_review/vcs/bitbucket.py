@@ -1536,16 +1536,30 @@ class BitbucketProvider:
             return PriorBlockers.unknown()
         if not comments:
             return PriorBlockers()
-        body = _comment_body(comments[0])
-        marker_items, marker_corrupt = read_blockers(body)
-        if marker_corrupt:
-            _log.warning("bitbucket: the blockers marker is damaged, APPROVE is blocked")
-            return PriorBlockers.unknown()
+        # Normally one comment is left, because `resolve_stale` deletes the older
+        # ones. After a run without the bot identity there are two: the new one
+        # holds only the sentinel and the older one still holds the real blockers.
+        # Every comment here passed the identity filter, so all of them are read.
+        # Blockers and ids come from all of them, and a newer verdict or id wins.
+        # An older comment can only add blockers (this fails closed), and
+        # `resolve_stale` removes it at the end of the run.
+        body_items: list[tuple[int, str]] = []
+        verdicts: dict[str, str] = {}
+        id_map: dict[str, int] = {}
+        for comment in reversed(comments):
+            body = _comment_body(comment)
+            marker_items, marker_corrupt = read_blockers(body)
+            if marker_corrupt:
+                _log.warning("bitbucket: the blockers marker is damaged, APPROVE is blocked")
+                return PriorBlockers.unknown()
+            body_items.extend([*scan_body(body), *marker_items])
+            verdicts.update(extract_verdicts(body))
+            id_map.update(extract_id_map(body))
         return PriorBlockers(
             blockers=collect_prior_blockers(
-                body_items=[*scan_body(body), *marker_items],
-                verdicts=extract_verdicts(body),
-                id_map=extract_id_map(body),
+                body_items=body_items,
+                verdicts=verdicts,
+                id_map=id_map,
             ),
             hint=(
                 "Post `/ai-pr-review fixed F<n>` when a finding is fixed, or use "
