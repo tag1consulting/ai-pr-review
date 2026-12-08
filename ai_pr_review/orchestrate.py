@@ -308,6 +308,9 @@ def _post_skip(
         ),
         cfg.approval_ceiling,
     )
+    # GHSA-7qgj-qpm8-2hfc: a skip posts no review, but `may_approve` still feeds
+    # `AI_FAIL_ON_FINDINGS`, so the same hidden-file veto applies here.
+    outcome = _block_approval_on_unreviewed_files(outcome, diff)
     skip_result = provider.post_skip_comment(skip_reason, findings=kept)
     return ReviewResult(
         findings=kept,

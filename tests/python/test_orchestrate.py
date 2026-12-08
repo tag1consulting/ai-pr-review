@@ -1819,6 +1819,27 @@ def test_skip_path_counts_prior_blockers(tmp_path: Path) -> None:
     assert result.outcome.may_approve is False
 
 
+def test_skip_path_counts_unreviewed_text_files(tmp_path: Path) -> None:
+    ctx = _make_dispatch_context(tmp_path)
+
+    def _skip(unreviewed: tuple[str, ...]) -> Any:
+        async def _go() -> Any:
+            return await run_review(
+                diff=DiffContext(
+                    diff_text="", head_sha="abc1234567", unreviewed_text_files=unreviewed,
+                ),
+                summary_text="", agents=[], llm_call=_llm_call_factory({}),
+                dispatch_context=ctx, provider=_FakeProvider(), skip_reason="no changed files",
+            )
+        return anyio.run(_go)
+
+    assert _skip(()).outcome.may_approve is True
+    hidden = _skip(("run.sh",))
+    assert hidden.skipped is True
+    assert hidden.outcome.may_approve is False
+    assert hidden.outcome.incomplete is True
+
+
 _SCOPE_DIFF = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x\n+y\n"
 
 
