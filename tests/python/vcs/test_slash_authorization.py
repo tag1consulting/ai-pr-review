@@ -104,7 +104,7 @@ class _World:
 
     def __init__(self, *, pr_author: str = "bob", pr_status: int = 200, review_commit: Any = SHA_REVIEWED,
                  body: str = f"x\n{INLINE_MARKER}", review_body: str | None = None,
-                 review_put_status: int = 200) -> None:
+                 review_put_status: int = 200, fail_threads_page2: bool = False) -> None:
         self.state = "CHANGES_REQUESTED"
         self.pr_author = pr_author
         self.pr_status = pr_status
@@ -113,6 +113,8 @@ class _World:
         # The review body and the thread body can differ, and a verdict write replaces the review body.
         self.review_body = body if review_body is None else review_body
         self.review_put_status = review_put_status
+        # Page 1 of the thread list works and says there is more. Page 2 fails, so the list is partial.
+        self.fail_threads_page2 = fail_threads_page2
         self.approvals: list[dict[str, Any]] = []
         self.dismissals = 0
         self.review_puts: list[str] = []
@@ -133,6 +135,13 @@ class _World:
             query = _json.loads(req.content).get("query", "")
             if "resolveReviewThread" in query:
                 return httpx.Response(200, json={"data": {"resolveReviewThread": {"thread": {"id": "T1", "isResolved": True}}}})
+            if self.fail_threads_page2:
+                if _json.loads(req.content).get("variables", {}).get("after") is not None:
+                    return httpx.Response(500, text="page 2 failed")
+                page = _threads(self.nodes)
+                page["data"]["repository"]["pullRequest"]["reviewThreads"]["pageInfo"] = {
+                    "hasNextPage": True, "endCursor": "c1"}
+                return httpx.Response(200, json=page)
             return httpx.Response(200, json=_threads(self.nodes))
         if req.method == "PUT" and "/dismissals" in url:
             self.dismissals += 1
@@ -461,9 +470,32 @@ def test_the_blockers_check_fails_closed_on_a_read_error() -> None:
         def _prior_blockers_from(self, reviews: Any, threads: Any) -> Any:
             raise RuntimeError("boom")
 
-    assert _open_blockers_note(_Broken(), [], [], list_failed=False) == _BLOCKERS_UNREADABLE_NOTE  # type: ignore[arg-type]
-    # A review list that failed part way can hide a blocker, so it refuses without reading.
-    assert _open_blockers_note(_Broken(), [], [], list_failed=True) == _BLOCKERS_UNREADABLE_NOTE  # type: ignore[arg-type]
+    broken: Any = _Broken()
+    assert _open_blockers_note(
+        broken, [], [], list_failed=False, threads_failed=False) == _BLOCKERS_UNREADABLE_NOTE
+    # A review list or thread list that failed part way can hide a blocker, so it refuses without reading.
+    assert _open_blockers_note(
+        broken, [], [], list_failed=True, threads_failed=False) == _BLOCKERS_UNREADABLE_NOTE
+    assert _open_blockers_note(
+        broken, [], [], list_failed=False, threads_failed=True) == _BLOCKERS_UNREADABLE_NOTE
+
+
+def test_approve_is_refused_when_the_thread_list_is_partial_through_an_inline_reply() -> None:
+    world = _World(pr_author="bob", fail_threads_page2=True)
+    result = dismiss_inline_reply(_provider(world.handler), 77, None, actor="alice", command="dismiss",
+                                  approve_allowed=True)
+    assert world.approvals == []
+    assert result.pr_approved is False
+    assert "earlier findings could not be read" in result.reply
+
+
+def test_approve_is_refused_when_the_thread_list_is_partial_through_a_finding_id() -> None:
+    world = _World(pr_author="bob", body=_HIGH_F4, fail_threads_page2=True)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="alice", command="dismiss",
+                                   approve_allowed=True)
+    assert world.approvals == []
+    assert result.pr_approved is False
+    assert "earlier findings could not be read" in result.reply
 
 
 # --- an unsaved verdict always leaves a cause in the run log -----------------------

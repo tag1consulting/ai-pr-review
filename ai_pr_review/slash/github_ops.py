@@ -585,11 +585,14 @@ def _open_blockers_note(
     threads: Sequence[dict[str, Any]],
     *,
     list_failed: bool,
+    threads_failed: bool,
 ) -> str:
     """A reply note when an earlier High or Critical finding still blocks
-    approval, else "". Fails closed: a failed review list or any error while
-    reading the blockers returns the unreadable note."""
-    if list_failed:
+    approval, else "". Fails closed: a failed or partial review list or thread
+    fetch, or any error while reading the blockers, returns the unreadable note.
+    Both fetches keep what they read before an error, so a failure can hide a
+    blocker."""
+    if list_failed or threads_failed:
         return _BLOCKERS_UNREADABLE_NOTE
     try:
         blockers = provider._prior_blockers_from(reviews, threads)
@@ -629,6 +632,7 @@ def _approve_if_pr_fully_resolved(
     actor: str,
     dismiss_message: str,
     approve_message: str,
+    threads_failed: bool,
 ) -> tuple[bool, list[str], str]:
     """Approve the PR iff EVERY active bot-authored `CHANGES_REQUESTED` review
     has zero unresolved findings left — not just the review whose thread the
@@ -688,7 +692,9 @@ def _approve_if_pr_fully_resolved(
     reviews and threads already fetched) and refuses while any has no clearing
     verdict. That covers a body-level finding (no thread), a thread resolved
     without a verdict, and a verdict that failed to save. The refusal reply
-    names the open findings, or says they could not be read.
+    names the open findings, or says they could not be read. `threads_failed`
+    is set by the caller when `fetch_review_threads` logged an error, because it
+    returns the pages it read before the error.
     """
     if not approve_allowed:
         return False, [], ""
@@ -727,7 +733,9 @@ def _approve_if_pr_fully_resolved(
     # threads already fetched, and refuse the approve step while any is open.
     # An unreadable list or a read error refuses too. It runs before the first
     # dismissal, so a refusal leaves every review as it was.
-    blocker_note = _open_blockers_note(provider, reviews, threads, list_failed=list_failed)
+    blocker_note = _open_blockers_note(
+        provider, reviews, threads, list_failed=list_failed, threads_failed=threads_failed
+    )
     if blocker_note:
         return False, errors, blocker_note
 
@@ -917,7 +925,9 @@ def dismiss_by_finding_id(
     # candidates, an unresolved thread is preferred over an already-resolved
     # one -- picking a resolved match instead would repeat exactly the #787
     # bug this exists to fix.
+    threads_errors_before = len(provider._errors)
     threads = provider.fetch_review_threads()
+    threads_failed = len(provider._errors) != threads_errors_before
     target_fp = fingerprint_for_finding_id(bodies, finding_id)
     candidates: list[dict[str, Any]] = []
     for t in threads:
@@ -995,6 +1005,7 @@ def dismiss_by_finding_id(
                 actor=actor,
                 dismiss_message="Superseded: all findings resolved via slash command.",
                 approve_message=f"@{actor} cleared the last active finding via `/ai-pr-review {command}`.",
+                threads_failed=threads_failed,
             )
             errors.extend(approve_errors)
 
@@ -1193,6 +1204,7 @@ def dismiss_inline_reply(
     errors_before = len(provider._errors)
     errors: list[str] = []
     threads = provider.fetch_review_threads()
+    threads_failed = len(provider._errors) != errors_before
     target_thread = _thread_by_comment_id(threads, parent_comment_id)
 
     if target_thread is None:
@@ -1302,6 +1314,7 @@ def dismiss_inline_reply(
                 actor=actor,
                 dismiss_message="Superseded: all findings resolved via slash command.",
                 approve_message=f"@{actor} cleared the last active finding via `/ai-pr-review {command}`.",
+                threads_failed=threads_failed,
             )
             errors.extend(approve_errors)
 
