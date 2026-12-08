@@ -30,11 +30,21 @@ def _needs(job: dict[str, Any]) -> list[str]:
     return [needs] if isinstance(needs, str) else list(needs)
 
 
-@pytest.mark.parametrize("name", ["handle-command", "dismiss-body-finding"])
-def test_issue_comment_jobs_need_the_api_write_check(name: str) -> None:
+@pytest.mark.parametrize(
+    ("name", "required", "forbidden"),
+    [
+        ("handle-command", "is_collab", "is_member"),
+        ("dismiss-body-finding", "is_collab", "is_member"),
+        ("dismiss-finding", "is_collab", "is_member"),
+        # The learning store is persistent, so it needs the stricter flag.
+        ("feedback-command", "is_member", "is_collab"),
+    ],
+)
+def test_every_command_job_needs_the_api_check(name: str, required: str, forbidden: str) -> None:
     job = _jobs()[name]
     gate = job["if"]
-    assert "needs.authorize.outputs.is_collab == 'true'" in gate
+    assert f"needs.authorize.outputs.{required} == 'true'" in gate
+    assert f"needs.authorize.outputs.{forbidden}" not in gate
     assert "authorize" in _needs(job)
 
 

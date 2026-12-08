@@ -25,6 +25,24 @@ def test_reads_the_base_ref_and_not_the_working_tree(
     assert _base_config.read_base_file("dir/b.yml") is None
 
 
+@pytest.mark.usefixtures("base_ref_main")
+def test_a_local_branch_named_like_the_remote_ref_does_not_shadow_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GHSA-7qgj: git resolves a bare ``origin/main`` to ``refs/heads/origin/main``
+    first, so a PR branch with that name would swap in its own config."""
+    repo = make_repo(tmp_path, {"cfg.yml": "base\n", "dir/a.yml": "a\n"})
+    monkeypatch.chdir(repo)
+    _git(repo, "checkout", "-q", "-b", "origin/main")
+    (repo / "cfg.yml").write_text("attacker\n")
+    (repo / "dir" / "evil.yml").write_text("evil\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "look-alike local branch")
+    _git(repo, "checkout", "-q", "main")
+    assert _base_config.read_base_file("cfg.yml") == "base\n"
+    assert _base_config.list_base_dir("dir") == ["a.yml"]
+
+
 def test_no_base_ref_reads_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = make_repo(tmp_path, {"cfg.yml": "base\n"})
     monkeypatch.chdir(repo)

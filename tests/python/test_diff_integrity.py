@@ -400,3 +400,13 @@ def test_runnable_binary_formats_block_approval(repo: _Repo, name: str) -> None:
     head = repo.commit("pr")
 
     assert _diff(repo, head, ignore_merge_commits=False).unreviewed_text_files == [name]
+
+
+def test_a_local_branch_named_like_the_remote_ref_does_not_hide_the_change(repo: _Repo) -> None:
+    """Git resolves a bare ``origin/main`` to ``refs/heads/origin/main`` first. A PR branch
+    with that name, pointing at its own head, would make the diff against the base empty."""
+    repo.write("a.txt", "base\nchange\n")
+    head = repo.commit("change")
+    repo.git("branch", "origin/main", head)
+    result = _diff(repo, head)
+    assert "+change" in result.diff_text

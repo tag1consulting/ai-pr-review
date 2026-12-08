@@ -291,6 +291,27 @@ def test_the_shipped_self_rules_still_hide_the_self_action_line(tmp_path: Path, 
     assert count == 1 and kept == [] and ids[0] in _SELF_RULES
 
 
+@pytest.mark.parametrize("case", ["line_past_end", "file_missing", "file_too_large", "no_line"])
+def test_a_line_text_rule_keeps_the_finding_when_the_line_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str,
+) -> None:
+    ws = _workflow(tmp_path, "tag1consulting/ai-pr-review@main")
+    wf_file = ws / ".github" / "workflows" / "ai-pr-review.yml"
+    text = "Unpinned action tag1consulting/ai-pr-review@main is a supply-chain risk"
+    line: int | None = 6
+    if case == "line_past_end":
+        line = 60
+    elif case == "file_missing":
+        wf_file.unlink()
+    elif case == "file_too_large":
+        monkeypatch.setattr("ai_pr_review.findings.suppress._LINE_TEXT_MAX_BYTES", 5)
+    else:
+        line = None
+    f = _finding(file=".github/workflows/ai-pr-review.yml", line=line, finding=text)
+    kept, count = apply_suppressions([f], _shipped(ws))
+    assert count == 0 and len(kept) == 1
+
+
 def test_line_text_never_reads_outside_the_workspace(tmp_path: Path) -> None:
     from ai_pr_review.findings.suppress import _line_at
 

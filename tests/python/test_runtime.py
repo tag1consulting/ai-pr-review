@@ -265,6 +265,26 @@ class TestBuildReviewRuntimeFullPath:
         assert isinstance(result, ReviewRuntime)
 
     @pytest.mark.anyio
+    async def test_runtime_diff_carries_the_unreviewed_text_files(self, tmp_path: Path) -> None:
+        """GHSA-7qgj-qpm8-2hfc: the compute result must reach `DiffContext`, or the
+        approval veto in `run_review` never fires in production."""
+        config = _make_config()
+        provider = _make_fake_provider()
+        diff_file = tmp_path / "diff.txt"
+        hidden = _make_diff_result()
+        hidden.unreviewed_text_files = ["run.sh"]
+
+        with (
+            patch("ai_pr_review.diff.compute.compute_diff", return_value=hidden),
+            patch("ai_pr_review.agents.gates.evaluate_gates", return_value={}),
+            patch.dict("os.environ", {"AI_PR_REVIEW_DIFF_FILE": str(diff_file)}, clear=False),
+        ):
+            runtime = await build_review_runtime(config, provider_factory=lambda: provider)
+
+        assert isinstance(runtime, ReviewRuntime)
+        assert runtime.diff.unreviewed_text_files == ("run.sh",)
+
+    @pytest.mark.anyio
     async def test_runtime_has_non_empty_agents(self, tmp_path: Path) -> None:
         config = _make_config(review_mode="full")
         provider = _make_fake_provider()
