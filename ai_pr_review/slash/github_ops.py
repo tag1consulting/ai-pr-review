@@ -897,6 +897,30 @@ def dismiss_by_finding_id(
             )
         else:
             reply = f"@{actor} marked **F{finding_id}** as `{command}`.{_UNSAVED_VERDICT_NOTE}"
+        # A body-level finding has no thread, so clearing it can be what makes the PR
+        # fully resolved. The PR-wide check runs the same gates as the inline path: it
+        # refuses while any High or Critical finding has no verdict. A verdict that
+        # was not saved cannot clear anything, so there is nothing to check then.
+        pr_approved = False
+        if recorded and approve_allowed:
+            mark = len(provider._errors)
+            threads = provider.fetch_review_threads()
+            threads_failed = len(provider._errors) != mark
+            pr_approved, approve_errors, approve_refusal = _approve_if_pr_fully_resolved(
+                provider,
+                threads,
+                approve_allowed=approve_allowed,
+                actor=actor,
+                dismiss_message="Superseded: all findings resolved via slash command.",
+                approve_message=f"@{actor} cleared the last active finding via `/ai-pr-review {command}`.",
+                threads_failed=threads_failed,
+            )
+            errors.extend(approve_errors)
+            errors.extend(provider._errors[mark:])
+            if pr_approved:
+                reply += " All findings are now resolved, so the PR has been approved."
+            else:
+                reply += approve_refusal
         if is_analyzer_source(classified.source):
             reply += _ANALYZER_SUPPRESSION_HINT
         judge_verdict, corroborated, confidence = _judge_data_for_finding_id(
@@ -904,6 +928,8 @@ def dismiss_by_finding_id(
         )
         return DismissResult(
             reply=reply,
+            review_dismissed=pr_approved,
+            pr_approved=pr_approved,
             feedback_source=classified.source,
             feedback_file=classified.file,
             feedback_rule_id=classified.rule_id,

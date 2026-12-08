@@ -552,3 +552,53 @@ def test_a_partial_thread_list_leaves_the_review_active_through_a_finding_id() -
     assert result.thread_resolved is True
     assert world.dismissals == 0 and world.state == "CHANGES_REQUESTED"
     assert result.review_dismissed is False
+
+
+# --- a body-level verdict can make the PR fully resolved (GHSA-r6qw-75pj-xmjm) -----------
+
+_FP9 = "security-reviewer|api.py|20|def987654321"
+_BODY_F9 = (f"x\n### Findings not attached to specific lines\n- \u26d4 **[High]** **[F9]** [security-reviewer] body-level leak\n{INLINE_MARKER}\n"
+            + build_id_map_marker({_FP9: 9}))
+_BODY_F9_F8 = (f"x\n### Findings not attached to specific lines\n- \u26d4 **[High]** **[F9]** [security-reviewer] body-level leak\n"
+               f"- \u26d4 **[High]** **[F8]** [security-reviewer] other leak\n{INLINE_MARKER}\n"
+               + build_id_map_marker({_FP9: 9, "security-reviewer|api.py|30|aaa111222333": 8}))
+
+
+def _all_threads_resolved(world: _World) -> _World:
+    for node in world.nodes:
+        node["isResolved"] = True
+    return world
+
+
+def test_a_body_level_verdict_approves_when_it_clears_the_last_blocker() -> None:
+    world = _all_threads_resolved(_World(pr_author="bob", review_body=_BODY_F9))
+    result = dismiss_by_finding_id(_provider(world.handler), 9, actor="alice", command="dismiss",
+                                   approve_allowed=True)
+    assert len(world.review_puts) == 1
+    assert len(world.approvals) == 1
+    assert result.pr_approved is True and result.review_dismissed is True
+    assert "the PR has been approved" in result.reply
+
+
+def test_a_body_level_verdict_does_not_approve_without_the_approve_flag() -> None:
+    world = _all_threads_resolved(_World(pr_author="bob", review_body=_BODY_F9))
+    result = dismiss_by_finding_id(_provider(world.handler), 9, actor="alice", command="dismiss",
+                                   approve_allowed=False)
+    assert len(world.review_puts) == 1
+    assert world.approvals == [] and result.pr_approved is False
+
+
+def test_a_body_level_verdict_does_not_approve_while_another_blocker_is_open() -> None:
+    world = _all_threads_resolved(_World(pr_author="bob", review_body=_BODY_F9_F8))
+    result = dismiss_by_finding_id(_provider(world.handler), 9, actor="alice", command="dismiss",
+                                   approve_allowed=True)
+    assert world.approvals == [] and result.pr_approved is False
+    assert "F8 (High)" in result.reply and "F9" not in result.reply.split("still open")[-1]
+
+
+def test_a_body_level_verdict_that_could_not_be_saved_does_not_approve() -> None:
+    world = _all_threads_resolved(_World(pr_author="bob", review_body=_BODY_F9, review_put_status=500))
+    result = dismiss_by_finding_id(_provider(world.handler), 9, actor="alice", command="dismiss",
+                                   approve_allowed=True)
+    assert world.approvals == [] and result.pr_approved is False
+    assert "could not be saved" in result.reply
