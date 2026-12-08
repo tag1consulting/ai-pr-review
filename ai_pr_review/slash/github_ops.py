@@ -662,7 +662,7 @@ def _approve_if_pr_fully_resolved(
     escalation: organization membership plus write access, stricter than plain
     dismiss, which needs write access only) in from outside, so this function
     stays free of any membership or permission lookup. When False, this is a cheap no-op
-    (`(False, [])`) — no extra API calls are made for actors who cannot
+    (`(False, [], "")`) — no extra API calls are made for actors who cannot
     trigger this behavior.
 
     A configured `AI_APPROVAL_CEILING` (#858) is folded into `approve_allowed`
@@ -1332,7 +1332,7 @@ def dismiss_inline_reply(
                 reviews_for_verdict,
                 fingerprint,
                 "fixed" if command == "fixed" else "dismissed",
-                    resolved_comment_id=_first_comment_id(target_thread),
+                resolved_comment_id=_first_comment_id(target_thread),
             ):
                 verdict_note = _UNSAVED_VERDICT_NOTE
         # Try the PR-wide approve path FIRST — see dismiss_by_finding_id's

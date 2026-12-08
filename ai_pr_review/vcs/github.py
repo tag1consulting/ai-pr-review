@@ -610,7 +610,8 @@ class GitHubProvider:
                 )
                 return reviews
             for review in resp.json() or []:
-                if (review.get("user") or {}).get("login") != c.bot_login:
+                login = (review.get("user") or {}).get("login")
+                if not isinstance(login, str) or login.casefold() != c.bot_login.casefold():
                     continue
                 if states is not None and review.get("state") not in states:
                     continue

@@ -318,6 +318,16 @@ def test_prior_blocking_findings_ignores_reviews_by_other_users() -> None:
     assert pb.blockers == ()
 
 
+def test_prior_blocking_findings_matches_the_bot_login_ignoring_case() -> None:
+    review = {**_prior_review(_prior_review_body(body_only=True)),
+              "user": {"login": _BOT.upper()}}
+    server = _Server(reviews=[review], threads=[])
+
+    pb = _provider(server).prior_blocking_findings()
+
+    assert [(b.label, b.severity) for b in pb.blockers] == [("F1", "Critical")]
+
+
 def test_prior_blocking_findings_reads_its_own_notice() -> None:
     """The notice keeps a blocker visible after a later review replaced the
     body that first listed it."""

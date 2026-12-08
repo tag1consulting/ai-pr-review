@@ -292,8 +292,7 @@ def drop_rereviewed(
     passes every finding before the confidence, suppression and judge steps.
     A blocker with no single path and line stays, and so does an unknown state.
     The model can miss a real finding on a re-review. That is the cost of having
-    no verdict command, and the docs say so. Narrowing the rule is open (see
-    the v2.26.0 known limits).
+    no verdict command, and `docs/bitbucket-setup.md` says so.
 
     The sentinel (`BLOCKERS_SENTINEL`, finding id 0) is different. It stands for
     entries that the marker could not hold or could not read. A full run with a
