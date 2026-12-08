@@ -373,15 +373,21 @@ def test_drop_rereviewed_keeps_a_blocker_whose_code_moved_to_another_line() -> N
 class _BbStore:
     """One bot summary comment that GET lists and PUT or POST replaces."""
 
-    def __init__(self, raw: str) -> None:
+    def __init__(self, raw: str, *, user_status: int = 200) -> None:
         self.raw = raw
+        self.user_status = user_status
 
     def handler(self, req: httpx.Request) -> httpx.Response:
         import json as _json
 
         path = req.url.path.rstrip("/")
         if req.method == "GET" and path.endswith("/user"):
+            if self.user_status >= 400:
+                return httpx.Response(self.user_status, json={})
             return httpx.Response(200, json={"account_id": _BB_BOT})
+        if req.method == "GET" and path.endswith("/comments/1"):
+            return httpx.Response(200, json={
+                "id": 1, "content": {"raw": self.raw}, "user": {"account_id": _BB_BOT}})
         if req.method == "GET" and path.endswith("/comments"):
             return httpx.Response(200, json={"values": [
                 {"id": 1, "content": {"raw": self.raw}, "user": {"account_id": _BB_BOT}}]})
@@ -573,3 +579,29 @@ def test_the_unknown_notice_wording_is_pinned() -> None:
 
     assert UNKNOWN_NOTICE.startswith("**Earlier findings could not be read.**")
     assert render_notice(PriorBlockers.unknown()) == UNKNOWN_NOTICE
+
+
+def test_bitbucket_a_run_without_the_bot_identity_keeps_later_runs_blocked() -> None:
+    from ai_pr_review.vcs._blockers import UNKNOWN_NOTICE
+    from ai_pr_review.vcs.protocol import DiffContext
+
+    notice = render_notice(PriorBlockers(blockers=(PriorBlocker(severity="High", finding_id=5),)))
+    store = _BbStore(_bb_summary("## AI Review\n\n" + notice)["content"]["raw"], user_status=403)
+    cfg = BitbucketConfig(workspace="ws", repo_slug="repo", pr_id=7, email="x@y", api_token="t",
+                          verdicts=False)
+    base = "https://api.bitbucket.org/2.0"
+    # The identity lookup fails, so this run cannot see the earlier comment and writes a new one.
+    # The store keeps one comment, so the new body replaces the old one, as the newest comment does.
+    run = BitbucketProvider(config=cfg, client=_client(store.handler, base))
+    head = "a" * 40
+    summary = run.post_summary("## AI Review\n\nwalkthrough", head)
+    assert summary.ok, summary.error
+    assert "F5" not in store.raw
+    result = run.post_findings([], DiffContext(diff_text=_DIFF_DB, head_sha=head), event="COMMENT",
+                               usage_warning=UNKNOWN_NOTICE, summary_comment_id=summary.comment_id)
+    assert result.ok, result.error
+    # The next run has its identity again and reads the newest comment as its state.
+    store.user_status = 200
+    after = BitbucketProvider(config=cfg, client=_client(store.handler, base)).prior_blocking_findings()
+    assert after.known is True
+    assert [(b.label, b.severity) for b in after.blockers] == [("F0", "Critical")]

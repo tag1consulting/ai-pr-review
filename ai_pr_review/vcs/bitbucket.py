@@ -412,10 +412,13 @@ class BitbucketProvider:
         forged comment must never be trusted as this bot's own state. The
         accepted cost of failing closed is a possible duplicate summary
         comment on that one run (the same "worst case" #874's narrower
-        version already accepted for the verdicts marker specifically);
-        the alternative (fail open) would silently reopen the exact
-        forgery class this function exists to close, just scoped to
-        whichever run happened to hit the transient lookup failure.
+        version already accepted for the verdicts marker specifically).
+        That new comment hides the older one that holds the blockers
+        marker, so `post_findings` plants `BLOCKERS_SENTINEL` in it when
+        the identity is unresolved and nothing could be carried. The
+        alternative (fail open) would silently reopen the exact forgery
+        class this function exists to close, just scoped to whichever run
+        happened to hit the transient lookup failure.
         """
         bot_account_id = self._bot_account_id()
         if bot_account_id is None:
@@ -1231,6 +1234,14 @@ class BitbucketProvider:
         # the unknown notice replaces it, and a body that is too large drops it.
         if UNKNOWN_NOTICE in usage_warning:
             blocker_items = _carried_blocker_items(existing_body)
+            if not blocker_items and self._bot_account_id() is None:
+                # No bot identity means `post_summary` could not see the older
+                # summary comment and wrote a new one with no marker. A later
+                # run reads the newest comment as its state, and `resolve_stale`
+                # deletes the older one, so the earlier blockers would be lost
+                # and APPROVE would become possible. The sentinel keeps the
+                # state unknown until a full run re-reads it.
+                blocker_items = (BLOCKERS_SENTINEL,)
         else:
             blocker_items = tuple(scan_body(usage_warning))
         blockers_marker = build_blockers_marker(blocker_items) if blocker_items else ""
