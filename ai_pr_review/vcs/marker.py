@@ -806,7 +806,10 @@ def build_blockers_marker(items: Sequence[tuple[int, str]]) -> str:
     if len(ordered) > _MAX_BLOCKER_ENTRIES:
         # Fail closed: keep the worst entries and add a sentinel that no verdict
         # can clear, so a later run still blocks instead of dropping the extra ones.
-        capped = [*ordered[: _MAX_BLOCKER_ENTRIES - 1], BLOCKERS_SENTINEL]
+        # An input that already holds the sentinel sorts it first, so take the real
+        # entries only and add the sentinel once.
+        real = [e for e in ordered if e != BLOCKERS_SENTINEL]
+        capped = [*real[: _MAX_BLOCKER_ENTRIES - 1], BLOCKERS_SENTINEL]
     capped = sorted(capped)
     payload = json.dumps([[i, sev] for i, sev in capped], separators=(",", ":"))
     encoded = base64.b64encode(payload.encode("utf-8")).decode("ascii")
@@ -839,7 +842,7 @@ def read_blockers(body: str) -> tuple[tuple[tuple[int, str], ...], bool]:
         if (
             isinstance(entry, list) and len(entry) == 2
             and isinstance(entry[0], int) and not isinstance(entry[0], bool)
-            and entry[1] in _BLOCKER_SEVERITIES
+            and isinstance(entry[1], str) and entry[1] in _BLOCKER_SEVERITIES
         ):
             out.append((entry[0], entry[1]))
         else:

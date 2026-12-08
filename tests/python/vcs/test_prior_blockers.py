@@ -497,6 +497,33 @@ def test_blockers_marker_keeps_valid_entries_next_to_a_bad_one_and_flags_it() ->
     assert read_blockers("no marker here") == ((), False)
 
 
+def test_blockers_marker_flags_an_unhashable_severity_instead_of_raising() -> None:
+    import base64
+    import json as _json
+
+    from ai_pr_review.vcs.marker import BLOCKERS_MARKER_HIDDEN_PREFIX, read_blockers
+
+    for bad in ([[1, ["High"]]], [[1, {}]], [[1, ["High"]], [2, "Critical"]]):
+        raw = base64.b64encode(_json.dumps(bad).encode()).decode()
+        items, corrupt = read_blockers(f"{BLOCKERS_MARKER_HIDDEN_PREFIX}{raw})")
+        assert corrupt is True
+        assert all(isinstance(sev, str) for _, sev in items)
+    assert read_blockers(
+        f"{BLOCKERS_MARKER_HIDDEN_PREFIX}"
+        f"{base64.b64encode(_json.dumps([[1, ['High']], [2, 'Critical']]).encode()).decode()})"
+    )[0] == ((2, "Critical"),)
+
+
+def test_blockers_marker_writes_the_sentinel_once_when_the_input_has_it() -> None:
+    from ai_pr_review.vcs.marker import BLOCKERS_SENTINEL, build_blockers_marker, read_blockers
+
+    items = [BLOCKERS_SENTINEL, *[(i, "High") for i in range(1, 130)]]
+    out, corrupt = read_blockers(build_blockers_marker(items))
+    assert corrupt is False
+    assert out.count(BLOCKERS_SENTINEL) == 1
+    assert len(out) == 100
+
+
 def test_bitbucket_first_unknown_run_after_upgrade_keeps_the_notice_blockers() -> None:
     from ai_pr_review.vcs._blockers import UNKNOWN_NOTICE
 
