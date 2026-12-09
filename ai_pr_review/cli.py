@@ -866,7 +866,11 @@ async def _orchestrate_skip(
         raise RuntimeError("LLM call should not be invoked on skip path")
 
     return await run_review(
-        diff=DiffContext(diff_text=plan.diff_text, head_sha=plan.head_sha or "0000000"),
+        diff=DiffContext(
+            diff_text=plan.diff_text,
+            head_sha=plan.head_sha or "0000000",
+            unreviewed_text_files=plan.unreviewed_text_files,
+        ),
         summary_text="",
         agents=[],
         llm_call=_no_llm,  # type: ignore[arg-type]

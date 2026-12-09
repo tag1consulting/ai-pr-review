@@ -95,6 +95,9 @@ class SkipPlan:
     analyzer_diff_scope: str = "cap"
     """Mirrors ``OrchestrationConfig.analyzer_diff_scope`` ("cap"/"drop"/"off")."""
     is_incremental: bool = False
+    unreviewed_text_files: tuple[str, ...] = ()
+    """Text files the diff shows no hunks for. The skip path passes them to the
+    approval veto, so a skipped run cannot approve a PR with unreviewed files."""
     fork_output_clamp: bool = False
     """True when the run has a fork profile (story 17-11). The CLI posts the skip comment inside the
     fork output clamp, and the review event stays capped at COMMENT."""
@@ -975,6 +978,7 @@ async def build_review_runtime(
             suppression_rules=suppression_rules,
             analyzer_diff_scope=config.analyzer_diff_scope,
             is_incremental=is_incremental,
+            unreviewed_text_files=_unreviewed_text_files(payload),
         )
     except CostCeilingExceeded as exc:
         # #896: carry the analyzer/SARIF findings (already suppression-rule-
@@ -992,6 +996,7 @@ async def build_review_runtime(
             suppression_rules=suppression_rules,
             analyzer_diff_scope=config.analyzer_diff_scope,
             is_incremental=is_incremental,
+            unreviewed_text_files=_unreviewed_text_files(payload),
         )
     except Exception as exc:
         if fork_profile is not None:
