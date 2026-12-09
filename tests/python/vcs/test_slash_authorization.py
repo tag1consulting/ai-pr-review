@@ -462,6 +462,17 @@ def test_approve_is_refused_when_the_last_review_withheld_approval_for_unread_fi
     assert "did not read some changed text files" in result.reply
 
 
+def test_approve_is_refused_when_the_newest_review_body_was_truncated() -> None:
+    """The unread-files notice sits near the end, so a truncated body cannot prove it was absent."""
+    from ai_pr_review.vcs._body import TRUNCATION_MARKER
+
+    world = _World(pr_author="bob", review_body=f"x\n---\n*{TRUNCATION_MARKER} - body exceeded*\n{INLINE_MARKER}")
+    result = dismiss_inline_reply(_provider(world.handler), 77, None, actor="alice", command="dismiss",
+                                  approve_allowed=True)
+    assert world.approvals == []
+    assert result.pr_approved is False
+
+
 def test_approve_is_refused_when_the_head_moved_after_the_last_review() -> None:
     """The approval is pinned to the reviewed commit, which says nothing about a newer head."""
     world = _World(pr_author="bob", head_sha=SHA_OTHER)

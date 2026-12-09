@@ -1819,15 +1819,18 @@ def test_skip_path_counts_prior_blockers(tmp_path: Path) -> None:
     assert result.outcome.may_approve is False
 
 
-def _run_with_unreviewed(tmp_path: Path, files: tuple[str, ...]) -> tuple[Any, Any]:
+def _run_with_unreviewed(
+    tmp_path: Path, files: tuple[str, ...], *, cfg: OrchestrationConfig | None = None,
+    diff_text: str = "",
+) -> tuple[Any, Any]:
     provider = _FakeProvider()
     ctx = _make_dispatch_context(tmp_path)
 
     async def _go() -> Any:
         return await run_review(
-            diff=DiffContext(diff_text="", head_sha="abc1234567", unreviewed_text_files=files),
+            diff=DiffContext(diff_text=diff_text, head_sha="abc1234567", unreviewed_text_files=files),
             summary_text="", agents=[], llm_call=_llm_call_factory({}),
-            dispatch_context=ctx, provider=provider,
+            dispatch_context=ctx, provider=provider, config=cfg,
         )
 
     return anyio.run(_go), provider
@@ -1850,6 +1853,16 @@ def test_the_veto_notice_caps_the_list_and_defangs_hostile_names(tmp_path: Path)
     assert "and 3 more" in warning
     assert "<!--" not in warning
     assert "\n- **[Critical]**" not in warning
+
+
+def test_the_veto_notice_is_written_even_when_the_review_requests_changes(tmp_path: Path) -> None:
+    """A later slash verdict that clears every finding must still see the unread files."""
+    result, provider = _run_with_unreviewed(
+        tmp_path, ("run.sh",), diff_text=_DB_DIFF,
+        cfg=OrchestrationConfig(is_incremental=False, extra_findings=(_again(),)),
+    )
+    assert result.outcome.event == "REQUEST_CHANGES"
+    assert "Not approved: 1 changed text file(s)" in provider.findings_calls[0]["usage_warning"]
 
 
 def test_no_veto_notice_when_nothing_was_hidden(tmp_path: Path) -> None:

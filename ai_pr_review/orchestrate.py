@@ -574,9 +574,7 @@ async def run_review(
         ),
         cfg.approval_ceiling,
     )
-    pre_veto_outcome = outcome
     outcome = _block_approval_on_unreviewed_files(outcome, diff)
-    approval_vetoed = outcome is not pre_veto_outcome
 
     # Phase 3.5: render the token-usage block and (separately) its optional
     # high-usage warning line (#758; both fail-soft, "" disables insertion).
@@ -618,7 +616,10 @@ async def run_review(
     # GHSA-2p82-w46c-x48v: say in the review body how many findings suppression
     # rules hid, and which rules. It joins the warnings segment, so no provider changes.
     usage_warning = _with_suppression_notice(usage_warning, suppressed_count, suppressed_ids)
-    if approval_vetoed:
+    # The notice goes in whatever the review event is. A run that ends in
+    # REQUEST_CHANGES has no APPROVE to downgrade, but a later slash verdict
+    # that clears every finding must still not approve over the unread files.
+    if diff.unreviewed_text_files:
         veto_notice = _unreviewed_files_notice(diff.unreviewed_text_files)
         usage_warning = f"{usage_warning}\n\n{veto_notice}" if usage_warning else veto_notice
 

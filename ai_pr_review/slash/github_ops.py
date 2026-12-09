@@ -644,10 +644,12 @@ def _open_blockers_note(
 
 def _unreviewed_files_note(reviews: Sequence[dict[str, Any]]) -> str:
     """A reply note when the newest bot review says the run did not read some
-    changed text files, else "". The run withheld its own APPROVE for that
-    reason (GHSA-7qgj-qpm8-2hfc), so a verdict command must not approve over it.
+    changed text files (or whose body was truncated, so the notice may be
+    gone), else "". A verdict command must not approve over unread files
+    (GHSA-7qgj-qpm8-2hfc).
     The reviews come from `list_bot_reviews`, so only bot-written text counts."""
     from ai_pr_review.vcs._blockers import UNREVIEWED_NOTICE_MARK, UNREVIEWED_NOTICE_PREFIX
+    from ai_pr_review.vcs._body import TRUNCATION_MARKER
 
     with_body = [
         r for r in reviews
@@ -656,6 +658,10 @@ def _unreviewed_files_note(reviews: Sequence[dict[str, Any]]) -> str:
     if not with_body:
         return ""
     newest = max(with_body, key=lambda r: r["id"])["body"]
+    # GitHub truncates a long body at the end, and the notice sits near the end.
+    # A truncated body cannot show that the notice was absent, so it refuses too.
+    if TRUNCATION_MARKER in newest:
+        return _UNREVIEWED_FILES_NOTE
     for line in newest.splitlines():
         if line.startswith(UNREVIEWED_NOTICE_PREFIX) and UNREVIEWED_NOTICE_MARK in line:
             return _UNREVIEWED_FILES_NOTE
