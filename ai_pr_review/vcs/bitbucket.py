@@ -269,6 +269,8 @@ class BitbucketProvider:
     # once-per-comment for the rest of the run.
     _bot_account_id_cache: str | None = field(default=None, init=False, repr=False)
     _bot_account_id_resolved: bool = field(default=False, init=False, repr=False)
+    _pr_author_cache: str | None = field(default=None, init=False, repr=False)
+    _pr_author_resolved: bool = field(default=False, init=False, repr=False)
     # True once the identity lookup has failed this run. post_findings shows
     # a notice in the comment so the failure is visible on the PR, not only
     # in the CI log.
@@ -432,6 +434,37 @@ class BitbucketProvider:
             )
             and _comment_account_id(item) == bot_account_id
         ]
+
+    def _pr_author_account_id(self) -> str | None:
+        """The account_id of the pull request author, read once per run.
+
+        ``None`` when it cannot be read. The caller then refuses verdict
+        commands, so an unreadable author never lets the author clear a blocker.
+        """
+        if self._pr_author_resolved:
+            return self._pr_author_cache
+        self._pr_author_resolved = True
+        try:
+            resp = self.client.request("GET", self._pull_request_url())
+        except httpx.HTTPError as exc:
+            self._errors.append(f"_pr_author_account_id: {type(exc).__name__}")
+            return None
+        if resp.status_code >= 400:
+            self._errors.append(
+                f"_pr_author_account_id: HTTP {resp.status_code}: {format_http_error_body(resp.text)}"
+            )
+            return None
+        try:
+            author = resp.json().get("author")
+        except (ValueError, AttributeError):
+            self._errors.append("_pr_author_account_id: unexpected response shape")
+            return None
+        account_id = author.get("account_id") if isinstance(author, dict) else None
+        if not isinstance(account_id, str) or not account_id:
+            self._errors.append("_pr_author_account_id: the response has no author account_id")
+            return None
+        self._pr_author_cache = account_id
+        return account_id
 
     def _bot_account_id(self) -> str | None:
         """Resolve and cache the account_id this run's credentials
@@ -765,6 +798,8 @@ class BitbucketProvider:
                         workspace=self.config.workspace,
                         repo_slug=self.config.repo_slug,
                         comments=self._fetch_comments(),
+                        pr_author_account_id=self._pr_author_account_id(),
+                        pr_author_unreadable=self._pr_author_account_id() is None,
                         # apply_pending_verdicts independently re-derives
                         # its own baseline verdicts, acks, AND F<n> ->
                         # fingerprint resolution from this string.

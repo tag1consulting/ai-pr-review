@@ -81,6 +81,8 @@ Write the list like this:
 
 **Where the owners file is read from.** The review reads the file from the target branch only, with `git show origin/<BASE_REF>:.bitbucket/CODEOWNERS`. It never reads the file in the checkout, and `AI_POLICY_SOURCE` has no effect on it. A pull request therefore cannot add its own author to the list. A change to the file takes effect after it is merged into the target branch.
 
+**The pull request author.** The review refuses `dismiss`, `false-positive`, `wont-fix` and `fixed` from the author of the pull request, before any role lookup, and replies that someone else must run the command. If the review cannot read the author, it refuses the command too and leaves the comment un-acked, so the next run tries again. The `feedback` command is not affected.
+
 - Version 2.23.1 followed `AI_POLICY_SOURCE`. With `workspace`, a pull request could add its own author to the list. Version 2.23.2 removed that option for this file.
 - The pipeline must set `BASE_REF` to the destination branch, and the clone must contain `origin/<BASE_REF>`. If `BASE_REF` is empty, the review logs a warning and uses no owners file. If `origin/<BASE_REF>` is missing, `git show` fails, the review logs a warning, and it uses no owners file. In both cases the permission lookup decides.
 - Push access to the repository is still the trust boundary. A person who can push can retarget a pull request to a branch with a different owners file, and can edit `bitbucket-pipelines.yml`.
