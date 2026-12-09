@@ -103,13 +103,14 @@ class _World:
     """One open CHANGES_REQUESTED bot review (41) on SHA_REVIEWED with one unresolved thread."""
 
     def __init__(self, *, pr_author: str = "bob", pr_status: int = 200, review_commit: Any = SHA_REVIEWED,
-                 body: str = f"x\n{INLINE_MARKER}", review_body: str | None = None,
+                 head_sha: str = SHA_REVIEWED, body: str = f"x\n{INLINE_MARKER}", review_body: str | None = None,
                  review_put_status: int = 200, fail_threads_page2: bool = False,
                  fail_reviews_page2: bool = False) -> None:
         self.state = "CHANGES_REQUESTED"
         self.pr_author = pr_author
         self.pr_status = pr_status
         self.review_commit = review_commit
+        self.head_sha = head_sha
         self.body = body
         # The review body and the thread body can differ, and a verdict write replaces the review body.
         self.review_body = body if review_body is None else review_body
@@ -128,7 +129,7 @@ class _World:
         if req.method == "GET" and req.url.path == "/repos/o/r/pulls/1":
             if self.pr_status >= 400:
                 return httpx.Response(self.pr_status, text="nope")
-            return httpx.Response(200, json={"user": {"login": self.pr_author}, "head": {"sha": SHA_OTHER}})
+            return httpx.Response(200, json={"user": {"login": self.pr_author}, "head": {"sha": self.head_sha}})
         if req.method == "GET" and url.endswith("/reviews/41"):
             return httpx.Response(200, json={"id": 41, "state": self.state})
         if req.method == "GET" and "/reviews" in url:
@@ -236,7 +237,6 @@ def test_another_member_approves_and_the_approval_is_pinned_to_the_reviewed_comm
     assert result.pr_approved is True
     assert len(world.approvals) == 1
     assert world.approvals[0]["event"] == "APPROVE"
-    # The reviewed commit, not the current head of the pull request.
     assert world.approvals[0]["commit_id"] == SHA_REVIEWED
 
 
@@ -446,6 +446,16 @@ def test_approve_is_refused_while_a_body_level_high_finding_has_no_verdict() -> 
     assert result.pr_approved is False
     assert "Earlier High or Critical findings are still open (F9 (High))" in result.reply
     assert "Only a verdict clears one" in result.reply
+
+
+def test_approve_is_refused_when_the_head_moved_after_the_last_review() -> None:
+    """The approval is pinned to the reviewed commit, which says nothing about a newer head."""
+    world = _World(pr_author="bob", head_sha=SHA_OTHER)
+    result = dismiss_inline_reply(_provider(world.handler), 77, None, actor="alice", command="dismiss",
+                                  approve_allowed=True)
+    assert world.approvals == []
+    assert result.pr_approved is False
+    assert "changed after the last review" in result.reply
 
 
 def test_dismiss_leaves_the_review_while_an_unverdicted_blocker_is_open() -> None:

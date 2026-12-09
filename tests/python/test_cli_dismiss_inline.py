@@ -35,7 +35,7 @@ def _make_provider(
     def _wrap(request: httpx.Request) -> httpx.Response:
         # The command is refused for the PR author, so the provider reads the author first.
         if request.method == "GET" and request.url.path == "/repos/o/r/pulls/1":
-            return httpx.Response(200, json={"user": {"login": "pr-author"}})
+            return httpx.Response(200, json={"user": {"login": "pr-author"}, "head": {"sha": "a" * 40}})
         body = None
         if request.content:
             try:
@@ -565,7 +565,7 @@ def test_approve_allowed_flag_triggers_pr_approval(monkeypatch) -> None:
             )
         if req.method == "GET" and req.url.path.endswith("/pulls/1"):
             # GHSA-w78g-2cr2-mhpm: the approve step reads the PR author first.
-            return httpx.Response(200, json={"user": {"login": "pr-author"}})
+            return httpx.Response(200, json={"user": {"login": "pr-author"}, "head": {"sha": "a" * 40}})
         if req.method == "POST" and url.endswith("/graphql"):
             body = _json.loads(req.content)
             q = body.get("query", "")
@@ -710,7 +710,7 @@ def test_approval_ceiling_approve_still_allows_approval(monkeypatch) -> None:
             )
         if req.method == "GET" and req.url.path.endswith("/pulls/1"):
             # GHSA-w78g-2cr2-mhpm: the approve step reads the PR author first.
-            return httpx.Response(200, json={"user": {"login": "pr-author"}})
+            return httpx.Response(200, json={"user": {"login": "pr-author"}, "head": {"sha": "a" * 40}})
         if req.method == "POST" and url.endswith("/graphql"):
             body = _json.loads(req.content)
             q = body.get("query", "")

@@ -49,7 +49,7 @@ def _make_provider(
         # A verdict is recorded only for a user who is not the PR author, so the
         # provider reads the author. Not recorded, so call assertions stay exact.
         if request.method == "GET" and request.url.path == "/repos/o/r/pulls/1":
-            return httpx.Response(200, json={"user": {"login": "pr-author"}})
+            return httpx.Response(200, json={"user": {"login": "pr-author"}, "head": {"sha": "a" * 40}})
         body = None
         if request.content:
             try:
@@ -1273,7 +1273,7 @@ def _cr_review(rid: int, body: str = "review") -> dict:
 def _pr_author_response(req: httpx.Request) -> httpx.Response | None:
     """GHSA-w78g-2cr2-mhpm: the approve step reads the PR author before it dismisses anything."""
     if req.method == "GET" and req.url.path == "/repos/o/r/pulls/1":
-        return httpx.Response(200, json={"user": {"login": "pr-author"}})
+        return httpx.Response(200, json={"user": {"login": "pr-author"}, "head": {"sha": "a" * 40}})
     return None
 
 

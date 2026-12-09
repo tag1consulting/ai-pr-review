@@ -600,6 +600,10 @@ _SELF_APPROVE_NOTE = (
     " The pull request author cannot approve their own pull request, so the PR was not approved."
 )
 _FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
+_HEAD_MOVED_NOTE = (
+    " The pull request changed after the last review, so the PR was not approved."
+    " Run a new review first."
+)
 _BLOCKERS_UNREADABLE_NOTE = (
     " The earlier findings could not be read, so the PR was not approved."
 )
@@ -777,6 +781,15 @@ def _approve_if_pr_fully_resolved(
     if reviewed_sha is None:
         errors.append("no bot review names a full reviewed commit id, skipping approve")
         return False, errors, ""
+
+    # An approval pinned to the reviewed commit says nothing about a newer head
+    # that nobody reviewed. Compare the two before any review is dismissed. An
+    # unreadable head refuses too, and its cause is already in provider._errors.
+    head_sha = provider.get_pr_head_sha()
+    if head_sha is None:
+        return False, errors, ""
+    if head_sha != reviewed_sha:
+        return False, errors, _HEAD_MOVED_NOTE
 
     dismissed_ids: list[int] = []
     for rid in cr_review_ids:
