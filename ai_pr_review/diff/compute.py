@@ -386,38 +386,59 @@ def _is_clean_merge(git: list[str], merge: str) -> bool:
 
 def _replay_divergence(
     git: list[str],
-    diff_base: str,
     synthetic_tip: str,
     head_sha: str,
-    origin_base: str,
+    upstream_tips: list[str],
     excludes: list[str],
 ) -> list[str]:
-    """Files whose replayed content differs from the real head, ignoring upstream.
+    """Files where the real head differs from the replayed tip plus upstream.
 
     The replay applies only the non-merge commits, one by one. A merge that
     combines two branches can give a different result than that replay (for
-    example one branch adds a file and another adds and then deletes it). A
-    file that differs between the replayed tip and the real head, and that no
-    upstream commit touched, is a change the filtered diff would hide
-    (GHSA-7qgj-qpm8-2hfc). A git error counts as a divergence, so the caller
-    falls back to the full diff.
+    example one branch adds a file and another adds and then deletes it). The
+    head must equal the replayed tip merged with the upstream state the merges
+    brought in. Any file that differs is a change the filtered diff would hide
+    (GHSA-7qgj-qpm8-2hfc). That includes a file upstream also touched, so no
+    path is skipped by name. The merge uses the newest upstream tip, which must
+    descend from every other one. A git error, a conflict or no such tip counts
+    as a divergence, so the caller falls back to the full diff.
     """
-    here = subprocess.run(
-        git + ["diff", "--name-only", "-z", synthetic_tip, head_sha, "--"] + excludes,
+    tip = next(
+        (
+            c
+            for c in upstream_tips
+            if all(
+                subprocess.run(
+                    git + ["merge-base", "--is-ancestor", other, c],
+                    capture_output=True,
+                    env=git_env(),
+                ).returncode
+                == 0
+                for other in upstream_tips
+            )
+        ),
+        None,
+    )
+    if tip is None:
+        return ["<no single newest upstream state>"]
+    merged = subprocess.run(
+        git + ["merge-tree", "--write-tree", synthetic_tip, tip],
         capture_output=True,
+        text=True,
         env=git_env(),
     )
-    upstream = subprocess.run(
-        git + ["diff", "--name-only", "-z", diff_base, origin_base, "--"],
+    merged_tree = merged.stdout.split("\n", 1)[0].strip()
+    if merged.returncode != 0 or not merged_tree:
+        return ["<replay and upstream do not merge cleanly>"]
+    differs = subprocess.run(
+        git + ["diff", "--name-only", "-z", merged_tree, head_sha, "--"] + excludes,
         capture_output=True,
+        text=True,
         env=git_env(),
     )
-    if here.returncode != 0 or upstream.returncode != 0:
+    if differs.returncode != 0:
         return ["<git error>"]
-    changed = {f for f in here.stdout.split(b"\0") if f}
-    from_upstream = {f for f in upstream.stdout.split(b"\0") if f}
-    return sorted(safe_decode_git_path(f.decode("utf-8", "surrogateescape"))
-                  for f in changed - from_upstream)
+    return sorted(safe_decode_git_path(f) for f in differs.stdout.split("\0") if f)
 
 
 def _filtered_diff(
@@ -470,6 +491,7 @@ def _filtered_diff(
     # 2. Filter to those whose M^2 is reachable from origin/<base_ref>
     origin_base = f"refs/remotes/origin/{base_ref}"
     qualifying: list[str] = []
+    upstream_tips: list[str] = []
     for m in merges:
         p2_result = subprocess.run(
             git + ["rev-parse", f"{m}^2"],
@@ -487,6 +509,7 @@ def _filtered_diff(
         ).returncode == 0
         if is_ancestor:
             qualifying.append(m)
+            upstream_tips.append(p2)
 
     if not qualifying:
         return (None, "", "", "")  # no base-branch merges to filter — signal no-op
@@ -580,14 +603,16 @@ def _filtered_diff(
                 return (None, "", "", "")
 
             diverged = _replay_divergence(
-                git, diff_base, synthetic_tip, head_sha, origin_base, exclude_patterns
+                git, synthetic_tip, head_sha, upstream_tips, exclude_patterns
             )
             if diverged:
+                # File names come from the PR, so the reason carries only a
+                # count. The names go to the log, which is not posted.
                 reason = (
-                    "the replayed commits differ from the real head in "
-                    f"{', '.join(diverged[:3])}, so the full diff is reviewed"
+                    f"the replayed commits differ from the real head in {len(diverged)} "
+                    "file(s), so the full diff is reviewed"
                 )
-                logger.warning("Merge-commit filter: %s", reason)
+                logger.warning("Merge-commit filter: %s: %s", reason, diverged[:5])
                 return (None, "", "", reason)
 
             filtered_range = f"{diff_base}..{synthetic_tip}"
