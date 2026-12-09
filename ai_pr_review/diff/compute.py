@@ -384,6 +384,42 @@ def _is_clean_merge(git: list[str], merge: str) -> bool:
     return own.returncode == 0 and own.stdout.strip() == merged_tree
 
 
+def _replay_divergence(
+    git: list[str],
+    diff_base: str,
+    synthetic_tip: str,
+    head_sha: str,
+    origin_base: str,
+    excludes: list[str],
+) -> list[str]:
+    """Files whose replayed content differs from the real head, ignoring upstream.
+
+    The replay applies only the non-merge commits, one by one. A merge that
+    combines two branches can give a different result than that replay (for
+    example one branch adds a file and another adds and then deletes it). A
+    file that differs between the replayed tip and the real head, and that no
+    upstream commit touched, is a change the filtered diff would hide
+    (GHSA-7qgj-qpm8-2hfc). A git error counts as a divergence, so the caller
+    falls back to the full diff.
+    """
+    here = subprocess.run(
+        git + ["diff", "--name-only", "-z", synthetic_tip, head_sha, "--"] + excludes,
+        capture_output=True,
+        env=git_env(),
+    )
+    upstream = subprocess.run(
+        git + ["diff", "--name-only", "-z", diff_base, origin_base, "--"],
+        capture_output=True,
+        env=git_env(),
+    )
+    if here.returncode != 0 or upstream.returncode != 0:
+        return ["<git error>"]
+    changed = {f for f in here.stdout.split(b"\0") if f}
+    from_upstream = {f for f in upstream.stdout.split(b"\0") if f}
+    return sorted(safe_decode_git_path(f.decode("utf-8", "surrogateescape"))
+                  for f in changed - from_upstream)
+
+
 def _filtered_diff(
     diff_base: str,
     head_sha: str,
@@ -542,6 +578,17 @@ def _filtered_diff(
             if not synthetic_tip or synthetic_tip == diff_base:
                 # No commits cherry-picked — return empty diff
                 return (None, "", "", "")
+
+            diverged = _replay_divergence(
+                git, diff_base, synthetic_tip, head_sha, origin_base, exclude_patterns
+            )
+            if diverged:
+                reason = (
+                    "the replayed commits differ from the real head in "
+                    f"{', '.join(diverged[:3])}, so the full diff is reviewed"
+                )
+                logger.warning("Merge-commit filter: %s", reason)
+                return (None, "", "", reason)
 
             filtered_range = f"{diff_base}..{synthetic_tip}"
             changed_files, diff_stat, filtered_text = _diff_variants(
