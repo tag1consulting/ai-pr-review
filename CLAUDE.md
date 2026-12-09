@@ -44,6 +44,10 @@ The action uses the Python engine in `ai_pr_review/`.
 | `ai_pr_review/diff/parse.py` | `parse_diff(diff_text) -> list[FileDiff]`: one parser for files, hunks, and rows (old and new line numbers). It reads paths from the `diff --git` header, rename lines, and `---`/`+++` lines, decodes git's quoted paths, and uses hunk line counts to tell a removed `-- ` line from a header. Used by `analyzers/native/dep_exists.py` and `tests/canary/judge_code.py`. `linemap.py`, `docs_drift.py`, and `feedback/inject.py` still have their own readers (not unified in v2.21.0, see #1034) |
 | `ai_pr_review/markdown_sections.py` | Pure markdown section helpers with no package imports (`find_section_span`, `strip_fenced_code`, `strip_walkthrough_section`), so both `agents/summarizer.py` and `vcs/bitbucket.py` can use them without an import cycle. `strip_walkthrough_section` backs `AI_SUPPRESS_WALKTHROUGH` |
 | `ai_pr_review/manifest.py`, `languages.py`, `language_profiles.py` | Changed-files manifest, language detection (canonical `_EXT_MAP`), language-profile loader |
+| `ai_pr_review/vcs/_blockers.py` | Earlier High or Critical findings that still block APPROVE (GHSA-r6qw-75pj-xmjm). `PriorBlocker`/`PriorBlockers` carry the result of `VcsProvider.prior_blocking_findings()`, and `known=False` means the state could not be read, so callers block APPROVE (fail closed). `scan_body` reads blocking findings from a bot-authored body, `collect_prior_blockers` joins the sources and drops findings with a clearing verdict, `drop_rereviewed` clears a blocker on a full re-review for a provider with `clears_on_rereview`, and `StaleScope` says which lines the run re-evaluated |
+| `ai_pr_review/vcs/_permission.py` | One write-access rule for every GitHub gate (GHSA-w78g-2cr2-mhpm): the collaborator permission API must say `write` or higher. `author_association` is not used. Every failure means no write access |
+| `ai_pr_review/analyzers/native/_base_config.py` | Reads analyzer config from `refs/remotes/origin/<base>`, never from the PR checkout (GHSA-8f3w-g3p7-w3vj), and writes a copy to a temp directory. `configure_base_ref` sets the base ref once per run. With no base ref every read returns None and the analyzer uses its defaults |
+| `ai_pr_review/credential_redaction.py` | `redact_credentials` replaces git credential material (an `extraheader` value, an `Authorization` token, a basic-auth base64 blob, URL `user:secret@` and a token used as the URL user name) with `<secret-redacted>` before text reaches a model. Pure and idempotent |
 | `ai_pr_review/{config,errors,logging,telemetry,pricing}.py` | Typed `Config`, exception hierarchy, structured logging, telemetry-event emit, model pricing |
 
 ## Provider model defaults
@@ -144,7 +148,7 @@ Create `language-profiles/<language>.md` (filename must match the lowercase lang
 ```bash
 pip install -e ".[dev,context]"
 python -m pytest tests/python -q        # < 60s; module invocation so tests.e2e.* imports resolve
-mypy ai_pr_review/                      # 109 source files, must be clean
+mypy ai_pr_review/                      # 124 source files, must be clean
 ruff check ai_pr_review/ tests/python/  # E,F,W,I,UP,B,SIM rules
 ```
 

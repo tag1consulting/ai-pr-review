@@ -102,6 +102,13 @@ def _rules(value: Any, where: str) -> dict[str, Any]:
         if not isinstance(name, str) or "/" in name:
             # A plugin rule. No plugin is loaded, so eslint would fail on it.
             continue
+        # YAML 1.1 reads an unquoted `off` as False, and PyYAML follows it. A
+        # base-ref `.eslintrc.yml` with `no-console: off` then arrives here as
+        # False, so it is read back as the severity the author wrote.
+        if setting is False:
+            setting = "off"
+        elif isinstance(setting, list) and setting and setting[0] is False:
+            setting = ["off", *setting[1:]]
         level = setting[0] if isinstance(setting, list) and setting else setting
         if isinstance(level, bool) or not isinstance(level, (int, str)) or level not in _SEVERITIES:
             raise _Unusable(f"{where}.{name} has no valid severity")

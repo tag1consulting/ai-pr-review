@@ -581,3 +581,24 @@ class TestFlatConfigTranslation:
     def test_refuses_anything_else(self, config: object) -> None:
         with pytest.raises(_Unusable):
             _to_flat_config(config)
+
+
+class TestYamlOffSeverity:
+    """PyYAML loads an unquoted ``off`` as False (YAML 1.1)."""
+
+    def test_an_unquoted_off_from_yaml_is_read_as_off(self) -> None:
+        import yaml
+
+        from ai_pr_review.analyzers.native.eslint import _rules
+
+        loaded = yaml.safe_load("rules:\n  no-console: off\n  semi: [off, always]\n  eqeqeq: error\n")
+        assert loaded["rules"]["no-console"] is False
+        assert _rules(loaded["rules"], "rules") == {
+            "no-console": "off", "semi": ["off", "always"], "eqeqeq": "error",
+        }
+
+    def test_true_is_still_not_a_severity(self) -> None:
+        from ai_pr_review.analyzers.native.eslint import _rules, _Unusable
+
+        with pytest.raises(_Unusable):
+            _rules({"no-console": True}, "rules")
