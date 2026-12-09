@@ -142,7 +142,8 @@ def extract_symbol_refs(diff_hunk: str, language: str) -> list[SymbolRef]:
         return []
 
     try:
-        from tree_sitter_language_pack import get_parser
+        from tree_sitter import Parser
+        from tree_sitter_language_pack import get_language
     except ImportError as exc:
         # Include the cause in BOTH the message body (visible in JSON loggers
         # / truncating aggregators) and via exc_info (full chain incl. any
@@ -156,9 +157,14 @@ def extract_symbol_refs(diff_hunk: str, language: str) -> list[SymbolRef]:
         return []
 
     try:
+        # get_parser() was removed in tree-sitter-language-pack 2.0.0, so build
+        # the parser from get_language(), which exists in every release from
+        # 0.7.0 on and returns a real tree_sitter.Language. This is what
+        # get_parser() did internally in 0.7.0.
+        #
         # #896 follow-up: annotated Any, not the real Parser type. tree-sitter-
-        # language-pack has no upper version pin (>=0.7.0), and get_parser()'s
-        # return type's parse() signature has genuinely changed across
+        # language-pack has no upper version pin (>=0.7.0), and the parser's
+        # parse() signature has genuinely changed across
         # releases -- see the bytes/str fallback below. A static type: ignore
         # tied to one specific overload/error code is itself version-specific
         # and silently flips between "real error" and "unused ignore" as
@@ -168,7 +174,7 @@ def extract_symbol_refs(diff_hunk: str, language: str) -> list[SymbolRef]:
         # this call). Any sidesteps that entirely -- correct by construction
         # for every version, not just whichever one happened to be installed
         # when someone last ran mypy.
-        parser: Any = get_parser(grammar_name)
+        parser: Any = Parser(get_language(grammar_name))
     except Exception as exc:
         logger.warning("[ai-pr-review] WARNING: tree-sitter: could not load grammar %r: %s", grammar_name, exc)
         return []
@@ -178,7 +184,7 @@ def extract_symbol_refs(diff_hunk: str, language: str) -> list[SymbolRef]:
         return []
     src_bytes = src.encode()
 
-    # tree-sitter-language-pack's get_parser() has returned different Parser
+    # tree-sitter-language-pack's old get_parser() returned different Parser
     # implementations across releases: some accept only bytes via parse()
     # (the real tree_sitter.Parser, current as of 1.15.x), others accept only
     # str (an intermediate native wrapper, e.g. 1.8.x). Try bytes first since

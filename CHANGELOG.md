@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Context enrichment and `docs-api-check` work with `tree-sitter-language-pack` 2.x.** Release 2.0.0 removed `get_parser`, so the import failed and both features turned themselves off with a warning, and `mypy --strict` failed. The code now builds the parser with `tree_sitter.Parser(get_language(name))`. `get_language` exists in every release from 0.7.0, so the `>=0.7.0` bound stays. The `context` extra now lists `tree-sitter>=0.23`, because the code imports it directly.
+
 ## [2.25.0] - 2026-12-04
 
 ### Added
