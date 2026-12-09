@@ -673,3 +673,24 @@ def test_bitbucket_reads_the_blockers_of_every_summary_comment_after_an_identity
     # A full run drops the sentinel. F5 has no path, so it stays and APPROVE stays blocked.
     after = drop_rereviewed(prior, StaleScope.from_diff(_DIFF_DB, full=True), [])
     assert [(b.label, b.severity) for b in after.blockers] == [("F5", "High")]
+
+
+def test_gitlab_body_bullets_are_read_back_as_prior_blockers() -> None:
+    """GHSA-r6qw: build the summary bullets with the real renderer, not by hand.
+
+    A hand-written ``**[F1]**`` bullet hid that GitLab's real bullets had no
+    finding id, so ``scan_body`` read nothing back and the next clean push
+    could approve.
+    """
+    from ai_pr_review.findings.models import Finding
+    from ai_pr_review.vcs.gitlab import _gitlab_body_bullets
+
+    crit = Finding(severity="Critical", confidence=90, finding="SQL injection", file="app/db.py",
+                   line=10, source="code-reviewer")
+    med = Finding(severity="Medium", confidence=90, finding="style", file="app/db.py", line=12,
+                  source="code-reviewer")
+    bullets = _gitlab_body_bullets([crit, med], {("app/db.py", 10)})
+    prov, _ = _gitlab([], notes=[_gl_summary("\n".join(bullets))])
+    pb = prov.prior_blocking_findings()
+    assert pb.known is True
+    assert [b.severity for b in pb.blockers] == ["Critical"]

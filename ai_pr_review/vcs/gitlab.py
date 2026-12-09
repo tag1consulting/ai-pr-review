@@ -16,7 +16,7 @@ Provider differences from GitHub:
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import quote
@@ -153,6 +153,26 @@ def build_client(
         recorder=TapeRecorder.from_env(provider="gitlab"),
         retry_policy=retry or RetryPolicy(),
     )
+
+
+def _gitlab_body_bullets(
+    body_findings: Sequence[Finding], eligible_new: Collection[tuple[str, int]]
+) -> list[str]:
+    """Render the summary-note bullets for findings that have no inline thread.
+
+    Each bullet carries a per-note ``**[F<n>]**`` token. ``scan_body`` needs it
+    to read a High or Critical finding back as a prior blocker on the next run,
+    and without it the finding stops blocking APPROVE (GHSA-r6qw-75pj-xmjm).
+    The number only has to be unique inside this note, because GitLab has no
+    verdict commands that name a finding.
+    """
+    bullets = []
+    for number, f in enumerate(body_findings, start=1):
+        loc_note = ""
+        if f.file and f.line is not None and (f.file, f.line) not in eligible_new:
+            loc_note = " *(line not in diff)*"
+        bullets.append(format_body_finding(f, location_note=loc_note, finding_id=number))
+    return bullets
 
 
 @dataclass
@@ -707,12 +727,7 @@ class GitLabProvider:
         # richer id_map-annotated rendering those providers use.
         body_findings_section = ""
         if body_findings:
-            bullets = []
-            for f in body_findings:
-                loc_note = ""
-                if f.file and f.line is not None and (f.file, f.line) not in eligible_new:
-                    loc_note = " *(line not in diff)*"
-                bullets.append(format_body_finding(f, location_note=loc_note))
+            bullets = _gitlab_body_bullets(body_findings, eligible_new)
             body_findings_section = (
                 f"{GITLAB_BODY_FINDINGS_MARKER}\n"
                 "### Findings not attached to specific lines\n" + "\n".join(bullets)

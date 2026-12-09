@@ -535,7 +535,8 @@ async def run_review(
         prior_blockers = drop_rereviewed(
             prior_blockers,
             StaleScope.from_diff(diff.diff_text, full=not cfg.is_incremental),
-            [(f.file, f.line) for f in raw_findings if f.line is not None],
+            # A finding with no line number still keeps a blocker on its file.
+            [(f.file, f.line or 0) for f in raw_findings if f.file],
         )
     outcome = cap_review_outcome(
         classify_review_outcome(

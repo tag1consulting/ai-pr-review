@@ -1928,6 +1928,21 @@ def test_blocker_stays_when_the_run_reports_it_again(tmp_path: Path) -> None:
     assert "F3 (Critical)" in provider.findings_calls[0]["usage_warning"]
 
 
+def test_a_file_level_re_report_with_no_line_keeps_the_blocker(tmp_path: Path) -> None:
+    """GHSA-r6qw: a finding with no line number still counts as reported in its file."""
+    provider = _FakeProvider(prior=_rereview_prior())
+    file_level = Finding(
+        severity="High", confidence=95, category="injection", source="security-reviewer",
+        file="app/db.py", line=None, finding="SQL injection", remediation="parameterize",
+    )
+    result = _run_clean(
+        provider, tmp_path, diff_text=_DB_DIFF,
+        cfg=OrchestrationConfig(is_incremental=False, extra_findings=(file_level,)),
+    )
+    assert result.outcome.event != "APPROVE"
+    assert "F3 (Critical)" in provider.findings_calls[0]["usage_warning"]
+
+
 def test_a_re_report_below_the_confidence_threshold_still_keeps_the_blocker(
     tmp_path: Path,
 ) -> None:
