@@ -76,8 +76,9 @@ _GRAPHQL_PATH: Final[str] = "/graphql"
 
 # How to clear an earlier blocking finding (GHSA-r6qw-75pj-xmjm).
 _PRIOR_BLOCKER_HINT: Final[str] = (
-    "Reply `/ai-pr-review fixed F<n>` when a finding is fixed, or use "
-    "`dismiss`, `false-positive` or `wont-fix`."
+    "Someone with write access other than the pull request author replies "
+    "`/ai-pr-review fixed F<n>` when a finding is fixed, or uses `dismiss`, "
+    "`false-positive` or `wont-fix`. The author's own command is refused."
 )
 
 

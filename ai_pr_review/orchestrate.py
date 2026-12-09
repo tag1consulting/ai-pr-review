@@ -219,6 +219,32 @@ def _log_agent_yield(agent_yield: dict[str, dict[str, object]], confidence_thres
         )
 
 
+_UNREVIEWED_NOTICE_FILES = 5
+
+
+def _unreviewed_files_notice(files: Sequence[str]) -> str:
+    """The review-body line that says why an APPROVE became a COMMENT.
+
+    The names come from the PR, so each one goes through ``sanitize_bullet_text``
+    with backticks swapped out, and the list stops at a few names. Without this
+    line the author only sees that the review did not approve (GHSA-7qgj-qpm8-2hfc).
+    """
+    from ai_pr_review.vcs._body import sanitize_bullet_text
+
+    if not files:
+        return ""
+    shown = ", ".join(
+        f"`{sanitize_bullet_text(f.replace('`', chr(39)))}`" for f in files[:_UNREVIEWED_NOTICE_FILES]
+    )
+    more = len(files) - _UNREVIEWED_NOTICE_FILES
+    if more > 0:
+        shown += f" and {more} more"
+    return (
+        f"> Not approved: {len(files)} changed text file(s) showed no changes in the reviewed "
+        f"diff, so no agent read them: {shown}."
+    )
+
+
 def _with_suppression_notice(usage_warning: str, count: int, rule_ids: Sequence[str]) -> str:
     """Append the "N findings hidden by suppression rules" line to the warnings segment."""
     from ai_pr_review.vcs._body import suppression_notice
@@ -547,7 +573,9 @@ async def run_review(
         ),
         cfg.approval_ceiling,
     )
+    pre_veto_outcome = outcome
     outcome = _block_approval_on_unreviewed_files(outcome, diff)
+    approval_vetoed = outcome is not pre_veto_outcome
 
     # Phase 3.5: render the token-usage block and (separately) its optional
     # high-usage warning line (#758; both fail-soft, "" disables insertion).
@@ -589,6 +617,9 @@ async def run_review(
     # GHSA-2p82-w46c-x48v: say in the review body how many findings suppression
     # rules hid, and which rules. It joins the warnings segment, so no provider changes.
     usage_warning = _with_suppression_notice(usage_warning, suppressed_count, suppressed_ids)
+    if approval_vetoed:
+        veto_notice = _unreviewed_files_notice(diff.unreviewed_text_files)
+        usage_warning = f"{usage_warning}\n\n{veto_notice}" if usage_warning else veto_notice
 
     # Phase 4: post summary then findings (AC5 ordering).
     #
