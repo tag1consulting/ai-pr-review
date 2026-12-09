@@ -31,10 +31,12 @@ _AUTH_HEADER = re.compile(r"(?i)(\bauthorization\s*:\s*(?:basic|bearer|token)\s+
 # make the scan quadratic.
 _URL_USERINFO = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]{0,31}://)[^/\s:@]+:[^/\s@]+@")
 # A token used as the whole user name, with no password: ``https://TOKEN@host``. A
-# known token prefix or a long run of token characters counts. A short user name is kept.
+# known token prefix or a long user name counts. The token body takes any character
+# a user name can hold, so ``.``, ``~`` or ``%`` cannot keep one out. A short user
+# name is kept.
 _URL_TOKEN_USER = re.compile(
     r"(?i)(\b[a-z][a-z0-9+.-]{0,31}://)"
-    r"((?:gh[pousr]_|github_pat_|glpat-|xox[abp]-)[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{32,})@"
+    r"((?:gh[pousr]_|github_pat_|glpat-|xox[abp]-)[^/\s:@]{8,}|[^/\s:@]{32,})@"
 )
 # A base64 candidate. Long blobs (images, archives) are skipped, as a credential is short.
 _B64 = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{16,512}={0,2}(?![A-Za-z0-9+/=])")

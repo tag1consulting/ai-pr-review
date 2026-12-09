@@ -14,6 +14,8 @@ from ai_pr_review.credential_redaction import REDACTED, redact_credentials
     "github_pat_" + "11ABCDEFG0abcdefghij",
     "glpat-" + "abcdefghij0123456789",
     "x" * 40,
+    "ghp_" + "a1B2c3.D4~e5%2FF6+g7",
+    "tok." * 10,
 ])
 def test_a_token_used_as_the_whole_user_name_is_redacted(token: str) -> None:
     out = redact_credentials(f"remote: https://{token}@github.com/o/r.git")
