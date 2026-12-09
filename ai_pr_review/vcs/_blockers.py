@@ -29,6 +29,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Final
 
 from ai_pr_review.vcs._body import sanitize_bullet_text
 from ai_pr_review.vcs.marker import BLOCKERS_SENTINEL
@@ -36,6 +37,11 @@ from ai_pr_review.vcs.marker import BLOCKERS_SENTINEL
 BLOCKING_SEVERITIES: frozenset[str] = frozenset({"Critical", "High"})
 # "recurred" is a tombstone that cancels an earlier "fixed", so it does not clear.
 CLEARING_VERDICTS: frozenset[str] = frozenset({"dismissed", "fixed"})
+
+# The review-body line that says an APPROVE was withheld because changed text files
+# showed no hunks (GHSA-7qgj-qpm8-2hfc). The slash approve step reads it back.
+UNREVIEWED_NOTICE_PREFIX: Final[str] = "> Not approved: "
+UNREVIEWED_NOTICE_MARK: Final[str] = "changed text file(s) showed no changes in the reviewed diff"
 
 NOTICE_PREFIX = "**Earlier blocking findings are still open:**"
 # Bitbucket's `post_findings` finds an unknown run by matching this text in the

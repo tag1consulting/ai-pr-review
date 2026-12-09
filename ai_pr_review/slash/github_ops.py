@@ -604,6 +604,10 @@ _HEAD_MOVED_NOTE = (
     " The pull request changed after the last review, so the PR was not approved."
     " Run a new review first."
 )
+_UNREVIEWED_FILES_NOTE = (
+    " The last review did not read some changed text files, so the PR was not approved."
+    " Run a new review first."
+)
 _BLOCKERS_UNREADABLE_NOTE = (
     " The earlier findings could not be read, so the PR was not approved."
 )
@@ -636,6 +640,26 @@ def _open_blockers_note(
         f" Earlier High or Critical findings are still open ({labels}), "
         "so the PR was not approved. Only a verdict clears one."
     )
+
+
+def _unreviewed_files_note(reviews: Sequence[dict[str, Any]]) -> str:
+    """A reply note when the newest bot review says the run did not read some
+    changed text files, else "". The run withheld its own APPROVE for that
+    reason (GHSA-7qgj-qpm8-2hfc), so a verdict command must not approve over it.
+    The reviews come from `list_bot_reviews`, so only bot-written text counts."""
+    from ai_pr_review.vcs._blockers import UNREVIEWED_NOTICE_MARK, UNREVIEWED_NOTICE_PREFIX
+
+    with_body = [
+        r for r in reviews
+        if isinstance(r.get("id"), int) and isinstance(r.get("body"), str) and r["body"].strip()
+    ]
+    if not with_body:
+        return ""
+    newest = max(with_body, key=lambda r: r["id"])["body"]
+    for line in newest.splitlines():
+        if line.startswith(UNREVIEWED_NOTICE_PREFIX) and UNREVIEWED_NOTICE_MARK in line:
+            return _UNREVIEWED_FILES_NOTE
+    return ""
 
 
 def _reviewed_commit(reviews: Sequence[dict[str, Any]]) -> str | None:
@@ -768,6 +792,13 @@ def _approve_if_pr_fully_resolved(
     )
     if blocker_note:
         return False, errors, blocker_note
+
+    # GHSA-7qgj-qpm8-2hfc: the run that wrote the newest review withheld its own
+    # APPROVE because changed text files showed no hunks. A verdict command does
+    # not change that, so refuse here too, before any review is dismissed.
+    unreviewed_note = _unreviewed_files_note(reviews)
+    if unreviewed_note:
+        return False, errors, unreviewed_note
 
     # GHSA-w78g-2cr2-mhpm: both checks run before the first dismissal, so a
     # refusal leaves every review as it was.

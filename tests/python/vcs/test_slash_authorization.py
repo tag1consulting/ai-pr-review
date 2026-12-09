@@ -448,6 +448,20 @@ def test_approve_is_refused_while_a_body_level_high_finding_has_no_verdict() -> 
     assert "Only a verdict clears one" in result.reply
 
 
+def test_approve_is_refused_when_the_last_review_withheld_approval_for_unread_files() -> None:
+    """GHSA-7qgj: the CLI veto has a slash twin, so a verdict cannot approve over unread files."""
+    from ai_pr_review.orchestrate import _unreviewed_files_notice
+
+    review_body = "x\n\n" + _unreviewed_files_notice(("run.sh",)) + "\n" + INLINE_MARKER
+    world = _World(pr_author="bob", review_body=review_body)
+    result = dismiss_inline_reply(_provider(world.handler), 77, None, actor="alice", command="dismiss",
+                                  approve_allowed=True)
+    # The plain per-review dismiss may still run, as for any refused approve. Only the APPROVE is vetoed.
+    assert world.approvals == []
+    assert result.pr_approved is False
+    assert "did not read some changed text files" in result.reply
+
+
 def test_approve_is_refused_when_the_head_moved_after_the_last_review() -> None:
     """The approval is pinned to the reviewed commit, which says nothing about a newer head."""
     world = _World(pr_author="bob", head_sha=SHA_OTHER)

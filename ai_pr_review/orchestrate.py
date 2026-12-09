@@ -229,6 +229,7 @@ def _unreviewed_files_notice(files: Sequence[str]) -> str:
     with backticks swapped out, and the list stops at a few names. Without this
     line the author only sees that the review did not approve (GHSA-7qgj-qpm8-2hfc).
     """
+    from ai_pr_review.vcs._blockers import UNREVIEWED_NOTICE_MARK, UNREVIEWED_NOTICE_PREFIX
     from ai_pr_review.vcs._body import sanitize_bullet_text
 
     if not files:
@@ -240,8 +241,8 @@ def _unreviewed_files_notice(files: Sequence[str]) -> str:
     if more > 0:
         shown += f" and {more} more"
     return (
-        f"> Not approved: {len(files)} changed text file(s) showed no changes in the reviewed "
-        f"diff, so no agent read them: {shown}."
+        f"{UNREVIEWED_NOTICE_PREFIX}{len(files)} {UNREVIEWED_NOTICE_MARK}, "
+        f"so no agent read them: {shown}."
     )
 
 

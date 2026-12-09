@@ -127,7 +127,7 @@ The workflow accepts both `F1` and `[F1]` (the bracketed form in the review body
 
 Suppose you post `/ai-pr-review dismiss` without an ID as a top-level PR comment. The bot then replies with the list of active body-level finding IDs and the correct syntax.
 
-When all **inline** review threads are resolved, the workflow dismisses the `CHANGES_REQUESTED` review automatically. This is the same behavior as the inline path. A body-level `dismiss`, `false-positive` or `wont-fix` verdict also runs the auto-approve check described below, because clearing the last body-level finding can be what makes the pull request fully resolved. `fixed` never approves.
+When all **inline** review threads are resolved, the workflow dismisses the `CHANGES_REQUESTED` review automatically. This is the same behavior as the inline path. The auto-approve check described below runs only for a reply on an inline thread. In the shipped `slash-commands.yml`, the `dismiss-finding` job (inline reply) sets `SLASH_APPROVE_ALLOWED`, and the `dismiss-body-finding` job (a top-level comment such as `dismiss F<n>`) does not, so a top-level comment never approves. The engine runs the same check for a body-level verdict when a workflow sets `SLASH_APPROVE_ALLOWED` for that job. `fixed` never approves.
 
 ### `/ai-pr-review false-positive [F<n>] [reason]`
 
@@ -165,7 +165,7 @@ The bot also refuses the approve step while any earlier High or Critical finding
 
 The PR author cannot clear a finding on their own PR with `dismiss`, `false-positive`, `wont-fix` or `fixed`, and cannot approve it (GHSA-w78g-2cr2-mhpm, GHSA-r6qw-75pj-xmjm). The bot refuses the command before it changes anything: it does not resolve the thread, dismiss a review, save a verdict or write feedback, and the reply says so. Another user with write access must run the command. If the bot cannot read the PR author, it refuses in the same way and asks you to run the command again. A verdict that cannot be saved is reported in the reply, and the finding can still block approval. This rule applies to GitHub only. GitLab and Bitbucket do not compare the commenter with the PR author.
 
-The APPROVE review is pinned to the commit that the bot reviewed: the bot sends the commit of its newest review as `commit_id`. A push after that review does not move the approval to the new commit. If the newest review has no full commit ID, the bot skips the approve step.
+The APPROVE review is pinned to the commit that the bot reviewed: the bot sends the commit of its newest review as `commit_id`. The bot also reads the current head of the pull request before it dismisses anything. If the head differs from the reviewed commit, or the head cannot be read, the bot does not approve and the reply asks for a new review. If the newest review has no full commit ID, the bot skips the approve step.
 
 The check reads the review state again immediately before it dismisses or approves. If a concurrent push adds a finding between the triggering comment and the action of the bot, the approve stops.
 
