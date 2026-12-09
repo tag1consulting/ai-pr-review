@@ -392,7 +392,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 class TestGlobalConfigRegressions:
     def test_pr_number_issue_number_false_positive_suppressed(self) -> None:
-        rules = load_rules(str(_REPO_ROOT))
+        # The rule is written for this repo, so it ships in the local rules file.
+        rules = load_rules(str(_REPO_ROOT), workspace=str(_REPO_ROOT), local_source="workspace")
         f = _finding(
             source="code-reviewer",
             file=".github/workflows/ai-pr-review.yml",
@@ -408,6 +409,19 @@ class TestGlobalConfigRegressions:
         kept, count = apply_suppressions([f], rules)
         assert kept == []
         assert count == 1
+
+    def test_a_repo_specific_rule_does_not_hide_findings_in_a_consumer_repo(self) -> None:
+        """GHSA-2p82: with only the shipped global rules, the same finding stays visible."""
+        rules = load_rules(str(_REPO_ROOT))
+        f = _finding(
+            source="code-reviewer",
+            file="app/db.py",
+            finding="Critical: review_id interpolation into the jq filter allows injection.",
+            severity="Critical",
+        )
+        kept, count = apply_suppressions([f], rules)
+        assert kept == [f]
+        assert count == 0
 
     def test_pr_number_finding_in_unrelated_context_not_suppressed(self) -> None:
         # Guard against over-broad matching: a genuine pr-number bug unrelated

@@ -67,7 +67,7 @@ The engine merges local rules with the global suppression rules at runtime. You 
 
 The engine reads the local file from the pull request's base branch (`origin/<base>`), the same way as `policy.yml`. A pull request cannot add rules that apply to its own review. A rule change applies after it merges. To read the file from the checkout instead, set `AI_POLICY_SOURCE=workspace` (the `policy-source` input). That setting applies to both files. A GitHub fork pull request always uses the base branch. See [Policies](policy) for when `workspace` is safe.
 
-The engine rejects a local rule that does not narrow what it matches and logs a warning that names the rule id. A rule needs at least one of these: a `file` or `pattern` regex that matches only some findings, a `code` prefix, a `line`, or a `line_end`. A regex such as `.`, `.*`, `^` or `\S` matches almost every finding, so it does not count. An open range such as `line_start: 1` alone does not count. Only the global configuration that ships with the action can contain catch-all rules.
+The engine rejects a local rule that does not narrow what it matches and logs a warning that names the rule id. A rule needs at least one of these: a `file` or `pattern` regex that matches only some findings, a `code` prefix, a `line`, or a `line_start` and `line_end` pair that spans fewer than 1000 lines. A regex such as `.`, `.*`, `^` or `\S` matches almost every finding, so it does not count. A range with one bound or a huge range, such as `line_end: 999999999`, does not count either. Only the global configuration that ships with the action can contain catch-all rules.
 
 ## Hidden findings in the review
 

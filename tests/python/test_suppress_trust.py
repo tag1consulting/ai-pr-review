@@ -147,6 +147,7 @@ async def test_a_fork_run_reads_policy_yml_and_suppressions_from_the_base_ref(
     {"pattern": "[\\s\\S]*"}, {"pattern": "[\\s\\S]"}, {"pattern": "$"}, {"pattern": "(?s).*"},
     {"pattern": "\\w"}, {"pattern": " "}, {"pattern": "e|a|o"}, {"file": "."}, {"file": ".*"},
     {"file": "/|\\."}, {"pattern": ".", "file": "^"}, {"line_start": 1},
+    {"line_end": 999999999}, {"line_end": 200}, {"line_start": 1, "line_end": 999999999},
 ])
 def test_a_catch_all_local_rule_is_dropped_with_a_warning_naming_it(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], match: dict[str, Any],
@@ -168,6 +169,16 @@ def test_a_narrow_local_rule_is_kept(tmp_path: Path, match: dict[str, Any]) -> N
     _write_rules(ws / ".ai-pr-review", [_rule("narrow", **match)])
     rules = load_rules(str(tmp_path / "script"), workspace=str(ws), local_source="workspace")
     assert [r.id for r in rules] == ["narrow"]
+
+
+def test_every_shipped_global_rule_is_tied_to_a_file_or_a_verify_check() -> None:
+    """GHSA-2p82: a global rule applies in every consumer repo, so none may rest on text alone.
+
+    A rule written for this repo belongs in ``.github/ai-pr-review/suppressions.json``.
+    """
+    raw = json.loads((_REPO_ROOT / "config" / "suppressions.json").read_text())
+    loose = [r["id"] for r in raw if not (r.get("match", {}).get("file") or r.get("verify"))]
+    assert loose == []
 
 
 def test_this_repos_own_local_rules_all_load() -> None:

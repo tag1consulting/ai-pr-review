@@ -182,6 +182,10 @@ def _is_broad_regex(value: object, probes: tuple[str, ...]) -> bool:
     return hits * 2 > len(probes)
 
 
+# A local rule's line range narrows a match only when it spans fewer lines than this.
+_MAX_NARROW_LINE_SPAN = 1000
+
+
 def _has_match_constraint(raw: dict[str, Any]) -> bool:
     """True if a raw local rule narrows what it matches (GHSA-2p82-w46c-x48v).
 
@@ -191,8 +195,9 @@ def _has_match_constraint(raw: dict[str, Any]) -> bool:
     - ``pattern``: a regex that matches at most half of ``_PROBE_TEXTS``.
     - ``code``: a non-blank prefix.
     - ``line``: a line number above 0.
-    - ``line_start``/``line_end``: a range with an upper bound (``line_end`` above 0).
-      An open range such as ``line_start: 1`` covers every line, so it does not count.
+    - ``line_start`` and ``line_end`` together: a range of fewer than ``_MAX_NARROW_LINE_SPAN``
+      lines. A range with one bound, or a huge range such as ``line_end: 999999999``,
+      covers almost every line, so it does not count.
 
     So ``.``, ``.*``, ``^``, ``$``, ``.+``, ``\\S``, ``[\\s\\S]*`` and other regexes that
     match almost any text are rejected the same way an empty match is. ``line_text``
@@ -209,7 +214,11 @@ def _has_match_constraint(raw: dict[str, Any]) -> bool:
         return True
     if str(match.get("code", "")).strip():
         return True
-    return _safe_int(match.get("line", 0)) > 0 or _safe_int(match.get("line_end", 0)) > 0
+    if _safe_int(match.get("line", 0)) > 0:
+        return True
+    start = _safe_int(match.get("line_start", 0))
+    end = _safe_int(match.get("line_end", 0))
+    return start > 0 and start <= end and end - start < _MAX_NARROW_LINE_SPAN
 
 
 def _safe_int(val: str | int | float | None) -> int:

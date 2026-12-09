@@ -27,50 +27,8 @@
     }
   },
   {
-    "id": "pr-number-issue-number-fallback-not-a-bug",
-    "reason": "code-reviewer sometimes flags the pr-number/issue-number split-input pattern (used to route issue_comment and pull_request_review_comment slash-command events through one reusable workflow) as broken, missing that the workflow falls back to issue-number for issue_comment events. Confirmed false positive on tag1consulting/timebot#9 (see ai-pr-review#601) \u2014 github.event.pull_request genuinely does not exist on issue_comment payloads, and the sibling issue-number input plus fallback expression (commonly written inputs.pr-number || inputs.issue-number) is the correct, intended pattern. A prompt-level guard was also added to prompts/code-reviewer.md as the primary, wording-independent fix; this rule is the deterministic backstop for anything that slips through.",
-    "match": {
-      "pattern": "pr-number.{0,80}(resolve|empty|break).{0,200}issue_comment|issue_comment.{0,200}pr-number.{0,80}(resolve|empty|break)"
-    }
-  },
-  {
-    "id": "shellcheck-heredoc-false-positive-run-shellcheck",
-    "reason": "Shellcheck misparses the heredoc inside the if condition in run-shellcheck.sh and emits SC1072+SC1073 as a pair; bash -n passes cleanly. Suppressing all shellcheck findings on this file.",
-    "match": {
-      "file": "run-shellcheck.sh"
-    }
-  },
-  {
-    "id": "merge-findings-skip-intentional",
-    "reason": "Intentional: merge_findings skipping a corrupt batch with WARNING is by design. Aborting the entire review on one bad batch is worse than losing one agent's findings.",
-    "match": {
-      "pattern": "merge_findings.*skip|silently skip.*batch|skip.*batch.*warning"
-    }
-  },
-  {
-    "id": "shellcheck-empty-array-fallback",
-    "reason": "Intentional: || echo '[]' on shellcheck failure is graceful degradation. Shellcheck is a nice-to-have lint pass; its failure should not block the AI review.",
-    "match": {
-      "pattern": "\\[\\].*shellcheck|shellcheck.*\\[\\]|shellcheck.*fallback|fallback.*shellcheck"
-    }
-  },
-  {
-    "id": "review-id-jq-interpolation-integer-safe",
-    "reason": "review_id always originates from gh api JSON output as an integer. Shell-interpolating an integer into a jq filter is safe; no string quoting or metacharacter risk applies to integer values.",
-    "match": {
-      "pattern": "review_id.*interpolat|interpolat.*review_id|review_id.*jq.*express|jq.*review_id.*shell"
-    }
-  },
-  {
-    "id": "get-last-sha-api-failure-fallback-intentional",
-    "reason": "Intentional: get_last_reviewed_sha emits a WARNING on API failure and returns empty, triggering a full PR diff. This is the safe fallback \u2014 a full re-review is correct behavior when the last SHA is unknown, and the WARNING distinguishes it from a genuine first run.",
-    "match": {
-      "pattern": "get_last_reviewed_sha.*indistinguishable|indistinguishable.*first.run|api.failure.*full.re-review|transient.*api.*full"
-    }
-  },
-  {
     "id": "version-post-knowledge-cutoff-github-actions",
-    "reason": "LLMs flag GitHub Action versions released after their training cutoff as 'nonexistent' or claim an older major version is 'latest'. Scoped to findings that reference an actions/ path. The verify field causes review.sh to confirm the tag/release exists via GitHub API before accepting the suppression \u2014 if the version genuinely does not exist (404), the finding is kept.",
+    "reason": "LLMs flag GitHub Action versions released after their training cutoff as 'nonexistent' or claim an older major version is 'latest'. Scoped to findings that reference an actions/ path. The verify field causes review.sh to confirm the tag/release exists via GitHub API before accepting the suppression — if the version genuinely does not exist (404), the finding is kept.",
     "verify": "github-releases",
     "match": {
       "pattern": "(does not exist( as (a |an )?(released |valid |published )?(version|release|tag))?|is not a (released|valid|published) version|no such (release|version|tag) exists|(latest|current) (published |stable |major )*(version|release) is v[0-9]+|unreleased version|references? a non-existent (tag|version|release)|may not be a (published|valid|released) (release|version|tag)|might not (exist|be published|be a valid)|not (yet )?published|could not (be verified|exist)).{0,300}actions/|actions/.{0,300}(does not exist( as (a |an )?(released |valid |published )?(version|release|tag))?|is not a (released|valid|published) version|no such (release|version|tag) exists|(latest|current) (published |stable |major )*(version|release) is v[0-9]+|unreleased version|references? a non-existent (tag|version|release)|may not be a (published|valid|released) (release|version|tag)|might not (exist|be published|be a valid)|not (yet )?published|could not (be verified|exist))"
@@ -109,32 +67,11 @@
     }
   },
   {
-    "id": "upload-download-artifact-version-mismatch-false-positive",
-    "reason": "actions/upload-artifact and actions/download-artifact have intentionally offset major version numbers \u2014 they are separate packages released independently. upload-artifact@v7 is fully compatible with download-artifact@v8; the download-artifact@v8 README explicitly uses upload-artifact@v7 in its examples. Flagging mismatched major versions as an incompatibility is a false positive for this specific action pair.",
-    "match": {
-      "pattern": "upload-artifact.{0,200}download-artifact|download-artifact.{0,200}upload-artifact"
-    }
-  },
-  {
-    "id": "semgrep-ifs-tampering-subshell-scoped",
-    "reason": "semgrep's bash.lang.security.ifs-tampering rule flags any IFS= assignment, but all IFS= uses in this repo are either (a) loop-local 'while IFS= read -r ...' — the standard bash idiom for preserving whitespace in read — or (b) subshell-scoped inside $(IFS=X; echo \"${arr[*]}\") — the standard idiom for joining a bash array with a delimiter. Neither tampers with the global IFS. The rule does not recognize subshell/loop scoping, so this is a false positive.",
-    "match": {
-      "pattern": "ifs-tampering|IFS affects how splitting takes place"
-    }
-  },
-  {
     "id": "version-post-knowledge-cutoff-docker-hub",
     "reason": "LLMs flag Docker Hub image tags released after their training cutoff as 'nonexistent'. Scoped to findings with image:tag patterns. The verify field causes review.sh to confirm existence on hub.docker.com before suppressing. Private registries (GHCR, GCR, ECR) are excluded as they require auth.",
     "verify": "docker-hub",
     "match": {
       "pattern": "(does not exist|unreleased|not (a |an )?(valid |published |released )?version|no such (tag|version|image)).{0,200}([a-zA-Z0-9._-]+/)?[a-zA-Z0-9._-]+:[0-9]|([a-zA-Z0-9._-]+/)?[a-zA-Z0-9._-]+:[0-9].{0,200}(does not exist|unreleased|not (a |an )?(valid |published |released )?version|no such (tag|version|image))"
-    }
-  },
-  {
-    "id": "trufflehog-unverified-test-file",
-    "reason": "Unverified secret detections in test/fixture/example files are almost always intentional mock data (fake tokens, placeholder credentials). The run-trufflehog.sh script already demotes these to Low/confidence-40 and tags them '[test file — likely mock data]', but this rule provides explicit suppression as a safety net. Verified secrets in test files are NOT suppressed — a real leaked credential is critical regardless of location.",
-    "match": {
-      "pattern": "\\(unverified\\).{0,50}\\[test file"
     }
   }
 ]
