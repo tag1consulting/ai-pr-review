@@ -572,6 +572,23 @@ def _dismiss_if_all_resolved(
         # ports — a skip here is the correct, expected outcome.
         return False, errors
 
+    # GHSA-r6qw-75pj-xmjm: no unresolved thread does not mean no open blocker.
+    # The PR author can resolve a Critical's thread in the GitHub UI, and a
+    # verdict on some other finding would then dismiss the review with that
+    # Critical uncleared. Read the same blockers the approve step reads and
+    # leave the review as it is while any is open. An unreadable list leaves
+    # it too, so a dismissed review never hides an open blocker. The review
+    # stays CHANGES_REQUESTED, which is the safe state.
+    list_errors_before = len(provider._errors)
+    reviews = provider.list_bot_reviews()
+    blocker_note = _open_blockers_note(
+        provider, reviews, threads,
+        list_failed=len(provider._errors) != list_errors_before, threads_failed=False,
+    )
+    if blocker_note:
+        _log.warning("dismiss: review %s left as it is:%s", target_review_id, blocker_note)
+        return False, errors
+
     ok, status, body_snippet = provider.dismiss_review(target_review_id, dismiss_message)
     if not ok:
         errors.append(f"dismiss review {target_review_id}: HTTP {status}: {body_snippet}")

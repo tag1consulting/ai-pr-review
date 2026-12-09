@@ -448,6 +448,30 @@ def test_approve_is_refused_while_a_body_level_high_finding_has_no_verdict() -> 
     assert "Only a verdict clears one" in result.reply
 
 
+def test_dismiss_leaves_the_review_while_an_unverdicted_blocker_is_open() -> None:
+    """GHSA-r6qw: the plain dismiss path must not hide an open High finding.
+
+    F9 is body-level, so it has no thread. The thread on the other finding is
+    resolved by the command, so the unresolved-thread count alone says the review
+    is clear. approve_allowed is False, so only the per-review dismiss can act.
+    """
+    review_body = "x\n- \u26d4 **[High]** **[F9]** [security-reviewer] body-level leak\n" + INLINE_MARKER
+    world = _World(pr_author="bob", review_body=review_body)
+    result = dismiss_inline_reply(_provider(world.handler), 77, None, actor="alice", command="dismiss",
+                                  approve_allowed=False)
+    assert world.dismissals == 0
+    assert world.state == "CHANGES_REQUESTED"
+    assert result.review_dismissed is False
+
+
+def test_dismiss_still_works_when_no_blocker_is_open() -> None:
+    world = _World(pr_author="bob")
+    result = dismiss_inline_reply(_provider(world.handler), 77, None, actor="alice", command="dismiss",
+                                  approve_allowed=False)
+    assert world.dismissals == 1
+    assert result.review_dismissed is True
+
+
 def test_approve_is_refused_when_the_verdict_could_not_be_saved() -> None:
     world = _World(pr_author="bob", body=_HIGH_F4, review_put_status=500)
     result = dismiss_by_finding_id(_provider(world.handler), 4, actor="alice", command="dismiss",

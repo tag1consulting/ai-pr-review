@@ -129,6 +129,8 @@ def test_resolves_thread_and_dismisses_review_when_review_id_given(monkeypatch) 
         if req.method == "PUT" and "/dismissals" in url:
             dismissed.append(url)
             return httpx.Response(200, json={})
+        if req.method == "GET" and url.split("?")[0].endswith("/reviews"):
+            return httpx.Response(200, json=[])  # no earlier blockers (GHSA-r6qw)
         return httpx.Response(404)
 
     provider, _ = _make_provider(handler)
@@ -168,6 +170,8 @@ def test_dismiss_put_failure_surfaces_as_warning_not_silent(monkeypatch) -> None
             return httpx.Response(200, json=_threads_response(nodes))
         if req.method == "PUT" and "/dismissals" in url:
             return httpx.Response(422, json={"message": "Review is not in a dismissable state"})
+        if req.method == "GET" and url.split("?")[0].endswith("/reviews"):
+            return httpx.Response(200, json=[])  # no earlier blockers (GHSA-r6qw)
         return httpx.Response(404)
 
     provider, _ = _make_provider(handler)
@@ -323,6 +327,8 @@ def test_missing_review_id_falls_back_to_thread_review_and_still_resolves(monkey
         if req.method == "PUT" and "/dismissals" in url:
             dismissed.append(url)
             return httpx.Response(200, json={})
+        if req.method == "GET" and url.split("?")[0].endswith("/reviews"):
+            return httpx.Response(200, json=[])  # no earlier blockers (GHSA-r6qw)
         return httpx.Response(404)
 
     provider, _ = _make_provider(handler)
@@ -484,6 +490,8 @@ def test_false_positive_command_dismisses_review_same_as_dismiss(monkeypatch) ->
         if req.method == "PUT" and "/dismissals" in url:
             dismissed.append(url)
             return httpx.Response(200, json={})
+        if req.method == "GET" and url.split("?")[0].endswith("/reviews"):
+            return httpx.Response(200, json=[])  # no earlier blockers (GHSA-r6qw)
         return httpx.Response(404)
 
     provider, _ = _make_provider(handler)
@@ -517,6 +525,8 @@ def test_wont_fix_command_dismisses_review_same_as_dismiss(monkeypatch) -> None:
         if req.method == "PUT" and "/dismissals" in url:
             dismissed.append(url)
             return httpx.Response(200, json={})
+        if req.method == "GET" and url.split("?")[0].endswith("/reviews"):
+            return httpx.Response(200, json=[])  # no earlier blockers (GHSA-r6qw)
         return httpx.Response(404)
 
     provider, _ = _make_provider(handler)

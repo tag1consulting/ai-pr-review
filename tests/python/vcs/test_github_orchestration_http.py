@@ -1491,10 +1491,10 @@ def test_dismiss_inline_reply_no_approve_when_not_allowed() -> None:
     assert result.thread_resolved is True
     assert result.review_dismissed is True
     assert result.pr_approved is False
-    # approve_allowed=False short-circuits _approve_if_pr_fully_resolved
-    # before any list_bot_reviews call -- the dismiss above went through the
-    # existing per-review _dismiss_if_all_resolved path instead.
-    assert list_bot_reviews_calls == 0
+    # approve_allowed=False short-circuits _approve_if_pr_fully_resolved. The
+    # dismiss above went through the per-review _dismiss_if_all_resolved path,
+    # whose one list_bot_reviews call reads the earlier blockers (GHSA-r6qw).
+    assert list_bot_reviews_calls == 1
     assert "approved" not in result.reply
 
 
