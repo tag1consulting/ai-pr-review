@@ -29,7 +29,7 @@ def test_grammar_load_failure_is_failsoft(monkeypatch, caplog):
     def _raise(name):
         raise Exception("no grammar")
 
-    mock_pack.get_parser = _raise
+    mock_pack.get_language = _raise
     monkeypatch.setitem(sys.modules, "tree_sitter_language_pack", mock_pack)
 
     from ai_pr_review.context.treesitter import extract_symbol_refs
@@ -39,3 +39,30 @@ def test_grammar_load_failure_is_failsoft(monkeypatch, caplog):
 
     assert result == []
     assert any("[ai-pr-review] WARNING:" in r.message for r in caplog.records)
+
+
+def test_missing_tree_sitter_is_failsoft(monkeypatch, caplog):
+    monkeypatch.setitem(sys.modules, "tree_sitter", None)
+    sys.modules.pop("ai_pr_review.context.treesitter", None)
+
+    from ai_pr_review.context.treesitter import extract_symbol_refs
+
+    with caplog.at_level(logging.WARNING, logger="ai_pr_review.context.treesitter"):
+        result = extract_symbol_refs("+def foo(): pass", "python")
+
+    assert result == []
+    assert any("[ai-pr-review] WARNING:" in r.message for r in caplog.records)
+
+
+def test_real_grammar_extracts_symbols():
+    """Exercise the real Parser(get_language()) path, not a mock."""
+    import pytest
+
+    pytest.importorskip("tree_sitter_language_pack")
+    sys.modules.pop("ai_pr_review.context.treesitter", None)
+
+    from ai_pr_review.context.treesitter import extract_symbol_refs
+
+    refs = extract_symbol_refs("+def compute_total(items):\n+    return sum(items)", "python")
+
+    assert any(r.name == "compute_total" for r in refs)
