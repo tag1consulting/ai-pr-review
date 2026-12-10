@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.26.0] - 2026-12-10
+
 ### Security
 
 - **GHSA-p5gf-2hr5-2hgc:** the private-submodule workflow in `docs/installation-submodule.md` checks out with `persist-credentials: false` and uploads only the action source. If you followed an older version, rotate the personal access token.

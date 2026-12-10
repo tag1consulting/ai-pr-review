@@ -69,6 +69,14 @@ jobs:
 
 Reviews start on the next PR.
 
+## What's new in v2.26.0
+
+**This is a security release. Update to it.** It fixes seven security advisories that affect v2.25.0 and earlier: GHSA-p5gf-2hr5-2hgc, GHSA-8f3w-g3p7-w3vj, GHSA-7qgj-qpm8-2hfc, GHSA-r6qw-75pj-xmjm, GHSA-2p82-w46c-x48v, GHSA-54vm-c3rx-j87h and GHSA-w78g-2cr2-mhpm.
+
+**Upgrade warnings.** Every analyzer reads its configuration from the base branch, so a config change in a pull request takes effect after it merges. Earlier High and Critical findings block APPROVE until each is cleared. Slash commands need write access for every commenter. Read the full list before you update.
+
+See [Version History → v2.26.0](version-history/v2.26.0) for details.
+
 ## What's new in v2.25.0
 
 **Fork pull requests are not reviewed by default (behavior change).** `AI_FORK_POLICY` now defaults to `block`. A fork pull request gets one pause comment. Set `AI_FORK_POLICY=auto` to review a fork pull request at once, with a scrubbed environment, fewer analyzers, no PR body in the prompts, a COMMENT-only output and spend caps. Set `AI_FORK_POLICY=label` to require a maintainer approval. See [Fork pull requests](fork-prs).
