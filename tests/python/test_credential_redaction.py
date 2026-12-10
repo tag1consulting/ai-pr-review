@@ -42,3 +42,18 @@ def test_a_long_dotted_run_is_not_quadratic() -> None:
     start = time.monotonic()
     assert redact_credentials(text) == text
     assert time.monotonic() - start < 1.0
+
+
+@pytest.mark.parametrize("url", [
+    "https://ghp_a1B2c3D4e5F6g7H8i9J0:@github.com/o/r.git",
+    "https://:ghp_a1B2c3D4e5F6g7H8i9J0@github.com/o/r.git",
+    "https://tok:@host/x",
+    "https://:tok@host/x",
+])
+def test_an_empty_user_or_empty_password_url_is_redacted(url: str) -> None:
+    out = redact_credentials(f"remote: {url}")
+    assert out == f"remote: https://{REDACTED}@{url.split('@', 1)[1]}"
+
+
+def test_an_empty_user_and_password_url_is_kept() -> None:
+    assert redact_credentials("https://:@host/x") == "https://:@host/x"

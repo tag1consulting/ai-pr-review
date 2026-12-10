@@ -431,7 +431,7 @@ def _replay_divergence(
     if merged.returncode != 0 or not merged_tree:
         return ["<replay and upstream do not merge cleanly>"]
     differs = subprocess.run(
-        git + ["diff", "--name-only", "-z", merged_tree, head_sha, "--"] + excludes,
+        git + ["diff", "--ignore-submodules=none", "--name-only", "-z", merged_tree, head_sha, "--"] + excludes,
         capture_output=True,
         text=True,
         env=git_env(),

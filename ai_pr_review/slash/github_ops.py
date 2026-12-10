@@ -593,7 +593,84 @@ def _dismiss_if_all_resolved(
     if not ok:
         errors.append(f"dismiss review {target_review_id}: HTTP {status}: {body_snippet}")
         return False, errors
+    # No blocker is open PR-wide, so an earlier review that kept CHANGES_REQUESTED
+    # only because another finding was open is clear now. Leaving it would keep a
+    # merge block with nothing behind it.
+    errors.extend(
+        _dismiss_other_clear_reviews(
+            provider, reviews, threads, skip_id=target_review_id, dismiss_message=dismiss_message
+        )
+    )
     return True, errors
+
+
+def _dismiss_other_clear_reviews(
+    provider: GitHubProvider,
+    reviews: Sequence[dict[str, Any]],
+    threads: Sequence[dict[str, Any]],
+    *,
+    skip_id: int | None,
+    dismiss_message: str,
+) -> list[str]:
+    """Dismiss every bot `CHANGES_REQUESTED` review that has no unresolved thread.
+
+    The caller has already checked that no High or Critical finding is open
+    PR-wide. The state of each review is read again right before its dismissal,
+    so a review that a concurrent run already changed is left alone. A failure
+    is returned as an error and stops the sweep.
+    """
+    errors: list[str] = []
+    unresolved = count_unresolved_owned_threads(threads, bot_login=None)
+    for r in reviews:
+        rid = r.get("id")
+        if rid is None or r.get("state") != "CHANGES_REQUESTED":
+            continue
+        rid = int(rid)
+        if rid == skip_id or unresolved.get(rid, 0) > 0:
+            continue
+        state = provider.get_review_state(rid)
+        if state is None:
+            errors.append(f"get_review_state {rid}: could not verify review state, skipping dismiss")
+            return errors
+        if state != "CHANGES_REQUESTED":
+            continue
+        ok, status, body_snippet = provider.dismiss_review(rid, dismiss_message)
+        if not ok:
+            errors.append(f"dismiss review {rid}: HTTP {status}: {body_snippet}")
+            return errors
+    return errors
+
+
+def _dismiss_all_clear_reviews(
+    provider: GitHubProvider,
+    *,
+    dismiss_message: str,
+) -> list[str]:
+    """Dismiss every clear bot review once no blocker is open PR-wide.
+
+    Used after a verdict on a finding that has no thread (a body-level finding),
+    where no review is the target. With no `CHANGES_REQUESTED` bot review there
+    is nothing to do and no thread is read. A failed thread read or an open
+    blocker leaves every review as it is.
+    """
+    list_errors_before = len(provider._errors)
+    reviews = provider.list_bot_reviews()
+    list_failed = len(provider._errors) != list_errors_before
+    if not any(r.get("state") == "CHANGES_REQUESTED" for r in reviews):
+        return []
+    mark = len(provider._errors)
+    threads = provider.fetch_review_threads()
+    if len(provider._errors) != mark:
+        return []
+    blocker_note = _open_blockers_note(
+        provider, reviews, threads, list_failed=list_failed, threads_failed=False
+    )
+    if blocker_note:
+        _log.warning("dismiss: reviews left as they are:%s", blocker_note)
+        return []
+    return _dismiss_other_clear_reviews(
+        provider, reviews, threads, skip_id=None, dismiss_message=dismiss_message
+    )
 
 
 _SELF_APPROVE_NOTE = (
@@ -988,6 +1065,15 @@ def dismiss_by_finding_id(
                 reply += " All findings are now resolved, so the PR has been approved."
             else:
                 reply += approve_refusal
+        if recorded and not pr_approved:
+            # Clearing this finding can leave an earlier review with nothing open.
+            mark = len(provider._errors)
+            errors.extend(
+                _dismiss_all_clear_reviews(
+                    provider, dismiss_message="Superseded: all findings resolved via slash command."
+                )
+            )
+            errors.extend(provider._errors[mark:])
         if is_analyzer_source(classified.source):
             reply += _ANALYZER_SUPPRESSION_HINT
         judge_verdict, corroborated, confidence = _judge_data_for_finding_id(

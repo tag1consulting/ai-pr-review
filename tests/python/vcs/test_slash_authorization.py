@@ -661,3 +661,97 @@ def test_a_body_level_verdict_that_could_not_be_saved_does_not_approve() -> None
                                    approve_allowed=True)
     assert world.approvals == [] and result.pr_approved is False
     assert "could not be saved" in result.reply
+
+
+# --- an earlier review is not left at CHANGES_REQUESTED with nothing open (round 2) ---
+
+_FP5 = "security-reviewer|api.py|20|def987654321"
+
+
+class _TwoReviews:
+    """Two open CHANGES_REQUESTED bot reviews (41 and 42), each with one inline High thread.
+
+    Review 41 holds F4 on thread T1 and review 42 holds F5 on thread T2. A
+    resolve call marks the named thread resolved, and a dismissal marks the
+    review DISMISSED, so the states stay consistent across commands.
+    """
+
+    def __init__(self, *, body_level_second: bool = False) -> None:
+        self.states = {41: "CHANGES_REQUESTED", 42: "CHANGES_REQUESTED"}
+        self.bodies = {
+            41: f"- **[High]** **[F4]** leak\n{INLINE_MARKER}\n" + build_id_map_marker({_FP: 4}),
+            42: f"- **[High]** **[F5]** more\n{INLINE_MARKER}\n" + build_id_map_marker({_FP5: 5}),
+        }
+        self.body_level_second = body_level_second
+        self.nodes = [_inline_thread("T1", body=_VERDICT_BODY, comment_db_id=77, review_db_id=41)]
+        if body_level_second:
+            self.bodies[42] = (
+                "### Findings not attached to specific lines\n"
+                "- **[High]** **[F5]** more\n" + build_id_map_marker({_FP5: 5})
+            )
+        if not body_level_second:
+            # With body_level_second, F5 is a body-level finding of review 42: no thread backs it.
+            thread5 = f"[High] more\n**[F5]**\n{INLINE_MARKER}\n" + build_id_map_marker({_FP5: 5})
+            self.nodes.append(_inline_thread("T2", body=thread5, comment_db_id=78, review_db_id=42))
+
+    def handler(self, req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if req.method == "GET" and req.url.path == "/repos/o/r/pulls/1":
+            return httpx.Response(200, json={"user": {"login": "bob"}, "head": {"sha": SHA_REVIEWED}})
+        for rid in (41, 42):
+            if req.method == "GET" and url.endswith(f"/reviews/{rid}"):
+                return httpx.Response(200, json={"id": rid, "state": self.states[rid]})
+        if req.method == "GET" and "/reviews" in url:
+            return httpx.Response(200, json=[
+                {"id": rid, "state": self.states[rid], "user": BOT, "body": self.bodies[rid],
+                 "commit_id": SHA_REVIEWED} for rid in (41, 42)])
+        if req.method == "POST" and url.endswith("/graphql"):
+            payload = _json.loads(req.content)
+            if "resolveReviewThread" in payload.get("query", ""):
+                tid = payload["variables"]["threadId"] if "threadId" in payload.get("variables", {}) else ""
+                for node in self.nodes:
+                    if node["id"] == tid or not tid:
+                        node["isResolved"] = True
+                return httpx.Response(200, json={"data": {"resolveReviewThread": {
+                    "thread": {"id": tid, "isResolved": True}}}})
+            return httpx.Response(200, json=_threads(self.nodes))
+        if req.method == "PUT" and "/dismissals" in url:
+            rid = int(url.split("/reviews/")[1].split("/")[0])
+            self.states[rid] = "DISMISSED"
+            return httpx.Response(200, json={})
+        if req.method == "PUT" and "/reviews/" in url:
+            rid = int(url.rsplit("/", 1)[1])
+            self.bodies[rid] = _json.loads(req.content).get("body", "")
+            return httpx.Response(200, json={})
+        return httpx.Response(404)
+
+
+def test_two_reviews_with_one_high_each_are_both_dismissed_once_the_last_is_cleared() -> None:
+    world = _TwoReviews()
+    provider = _provider(world.handler)
+    dismiss_by_finding_id(provider, 4, actor="alice", command="dismiss", approve_allowed=False)
+    # F5 is still open, so nothing may be dismissed yet.
+    assert world.states == {41: "CHANGES_REQUESTED", 42: "CHANGES_REQUESTED"}
+    dismiss_by_finding_id(_provider(world.handler), 5, actor="alice", command="dismiss", approve_allowed=False)
+    assert world.states == {41: "DISMISSED", 42: "DISMISSED"}
+
+
+def test_a_review_with_an_open_inline_high_is_not_dismissed_by_the_sweep() -> None:
+    world = _TwoReviews()
+    dismiss_by_finding_id(_provider(world.handler), 4, actor="alice", command="dismiss", approve_allowed=False)
+    assert world.states[42] == "CHANGES_REQUESTED"
+    assert world.states[41] == "CHANGES_REQUESTED"
+
+
+def test_a_body_level_verdict_dismisses_the_review_that_an_inline_verdict_left_open() -> None:
+    world = _TwoReviews(body_level_second=True)
+    dismiss_by_finding_id(_provider(world.handler), 4, actor="alice", command="dismiss", approve_allowed=False)
+    assert world.states[41] == "CHANGES_REQUESTED"
+    dismiss_by_finding_id(_provider(world.handler), 5, actor="alice", command="dismiss", approve_allowed=False)
+    assert world.states == {41: "DISMISSED", 42: "DISMISSED"}
+
+
+def test_a_body_level_verdict_dismisses_nothing_while_an_inline_high_is_open() -> None:
+    world = _TwoReviews(body_level_second=True)
+    dismiss_by_finding_id(_provider(world.handler), 5, actor="alice", command="dismiss", approve_allowed=False)
+    assert world.states == {41: "CHANGES_REQUESTED", 42: "CHANGES_REQUESTED"}

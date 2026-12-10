@@ -1597,8 +1597,9 @@ class BitbucketProvider:
                 id_map=id_map,
             ),
             hint=(
-                "Post `/ai-pr-review fixed F<n>` when a finding is fixed, or use "
-                "`dismiss`, `false-positive` or `wont-fix`."
+                "Someone other than the pull request author must post "
+                "`/ai-pr-review fixed F<n>` when a finding is fixed, or use "
+                "`dismiss`, `false-positive` or `wont-fix`. The author is refused."
                 if self.config.verdicts
                 else "Verdict commands are off, so a finding clears only when a full review "
                 "covers its file and does not report it again. "

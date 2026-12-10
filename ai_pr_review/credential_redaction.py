@@ -27,9 +27,10 @@ _EXTRAHEADER = re.compile(r"(?i)(\bextraheader\s*=\s*)[^\r\n]*\S")
 # An HTTP authorization header value. A ``${VAR}`` placeholder does not match.
 _AUTH_HEADER = re.compile(r"(?i)(\bauthorization\s*:\s*(?:basic|bearer|token)\s+)[A-Za-z0-9+/=._~-]{8,}")
 # Credentials in the userinfo part of a URL. A user name alone is kept.
-# The scheme is at most 32 characters, so input such as ``a.a.a.`` does not
-# make the scan quadratic.
-_URL_USERINFO = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]{0,31}://)[^/\s:@]+:[^/\s@]+@")
+# Either side of the colon may be empty (``https://TOKEN:@host``,
+# ``https://:TOKEN@host``), but not both. The scheme is at most 32 characters,
+# so input such as ``a.a.a.`` does not make the scan quadratic.
+_URL_USERINFO = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]{0,31}://)(?:[^/\s:@]+:[^/\s@]*|:[^/\s@]+)@")
 # A token used as the whole user name, with no password: ``https://TOKEN@host``. A
 # known token prefix or a long user name counts. The token body takes any character
 # a user name can hold, so ``.``, ``~`` or ``%`` cannot keep one out. A short user
