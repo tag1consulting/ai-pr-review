@@ -780,6 +780,83 @@ def upsert_acks_marker(body: str, ids: Sequence[int]) -> str:
     return f"{body}{separator}{new_marker}"
 
 
+# Bitbucket-only marker for the earlier High and Critical blockers
+# (GHSA-r6qw-75pj-xmjm). The visible notice line carries them too, but a run
+# that cannot read its earlier state replaces that line, and the notice can be
+# dropped when the body is too large. This marker has its own size reserve and
+# is carried forward untouched when the state is unknown. Always hidden form.
+BLOCKERS_MARKER_HIDDEN_PREFIX: Final[str] = "[//]: # (ai-pr-review-blockers:"
+_BLOCKERS_MARKER_HIDDEN_RE = re.compile(
+    HIDDEN_MARKER_OPENER_RE.pattern + r"ai-pr-review-blockers:([A-Za-z0-9+/=]+)\)"
+)
+_MAX_BLOCKER_ENTRIES: Final[int] = 100
+_BLOCKER_SEVERITIES: Final[frozenset[str]] = frozenset({"Critical", "High"})
+# Entry that no verdict can clear. It means "more blockers existed than the marker
+# could hold, or the marker was unreadable". See `drop_rereviewed` in `_blockers.py`.
+BLOCKERS_SENTINEL: Final[tuple[int, str]] = (0, "Critical")
+
+
+def build_blockers_marker(items: Sequence[tuple[int, str]]) -> str:
+    """Produce the hidden marker that carries `(finding_id, severity)` pairs.
+
+    Capped at `_MAX_BLOCKER_ENTRIES` to bound the size. Past the cap, the worst entries stay and entry `(0, "Critical")` marks that more exist.
+    """
+    ordered = sorted({(i, sev) for i, sev in items}, key=lambda e: (e[1] != "Critical", e[0]))
+    capped = ordered
+    if len(ordered) > _MAX_BLOCKER_ENTRIES:
+        # Fail closed: keep the worst entries and add a sentinel that no verdict
+        # can clear, so a later run still blocks instead of dropping the extra ones.
+        # An input that already holds the sentinel sorts it first, so take the real
+        # entries only and add the sentinel once.
+        real = [e for e in ordered if e != BLOCKERS_SENTINEL]
+        capped = [*real[: _MAX_BLOCKER_ENTRIES - 1], BLOCKERS_SENTINEL]
+    capped = sorted(capped)
+    payload = json.dumps([[i, sev] for i, sev in capped], separators=(",", ":"))
+    encoded = base64.b64encode(payload.encode("utf-8")).decode("ascii")
+    return f"{BLOCKERS_MARKER_HIDDEN_PREFIX}{encoded})"
+
+
+def read_blockers(body: str) -> tuple[tuple[tuple[int, str], ...], bool]:
+    """Read the `(finding_id, severity)` pairs from a body, and say if the marker is damaged.
+
+    Returns `(items, corrupt)`. `corrupt` is true when a marker is present but
+    cannot be decoded, is not a list, or has an entry with another shape or a
+    severity below High. The valid entries are still returned. No marker means
+    `((), False)`. The last marker in the body wins, like the other markers.
+    A caller that cannot trust the marker must treat the state as unknown.
+    """
+    match = _last_match_across_forms(body, _BLOCKERS_MARKER_HIDDEN_RE)
+    if not match:
+        return (), False
+    try:
+        data = json.loads(base64.b64decode(match.group(1), validate=True).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        _log.warning("ai-pr-review: blockers marker present but undecodable: %s", exc)
+        return (), True
+    if not isinstance(data, list):
+        _log.warning("ai-pr-review: blockers marker present but not a list")
+        return (), True
+    out: list[tuple[int, str]] = []
+    corrupt = False
+    for entry in data:
+        if (
+            isinstance(entry, list) and len(entry) == 2
+            and isinstance(entry[0], int) and not isinstance(entry[0], bool)
+            and isinstance(entry[1], str) and entry[1] in _BLOCKER_SEVERITIES
+        ):
+            out.append((entry[0], entry[1]))
+        else:
+            corrupt = True
+    if corrupt:
+        _log.warning("ai-pr-review: blockers marker has an entry with an unexpected shape")
+    return tuple(out), corrupt
+
+
+def extract_blockers(body: str) -> tuple[tuple[int, str], ...]:
+    """The valid `(finding_id, severity)` pairs from a body. See `read_blockers`."""
+    return read_blockers(body)[0]
+
+
 # Per-inline-comment metadata marker (canonical-review reuse, read side).
 # Embeds a finding's exact fingerprint(), category, and severity directly on
 # its own inline comment so a later run can classify against it (exact

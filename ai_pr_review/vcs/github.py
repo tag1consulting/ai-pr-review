@@ -20,6 +20,7 @@ import httpx
 
 from ai_pr_review.findings.models import Finding
 from ai_pr_review.review.fork_gate import ForkGateFacts
+from ai_pr_review.vcs._blockers import PriorBlocker, PriorBlockers, StaleScope
 from ai_pr_review.vcs._body import (
     GITHUB_MAX_BODY_SIZE,
     SLASH_COMMANDS_DOC_URL,
@@ -33,6 +34,7 @@ from ai_pr_review.vcs._inline import (
     partition_findings,
     split_body_findings,
 )
+from ai_pr_review.vcs._permission import fetch_permission, has_write_permission
 from ai_pr_review.vcs._stale import graphql_bot_login, is_owned_by_us
 from ai_pr_review.vcs._thread import (
     count_unresolved_owned_threads,
@@ -71,6 +73,29 @@ _log = logging.getLogger(__name__)
 _BOT_LOGIN_DEFAULT: Final[str] = "github-actions[bot]"
 
 _GRAPHQL_PATH: Final[str] = "/graphql"
+
+# How to clear an earlier blocking finding (GHSA-r6qw-75pj-xmjm).
+_PRIOR_BLOCKER_HINT: Final[str] = (
+    "Someone with write access other than the pull request author replies "
+    "`/ai-pr-review fixed F<n>` when a finding is fixed, or uses `dismiss`, "
+    "`false-positive` or `wont-fix`. The author's own command is refused."
+)
+
+
+def _thread_in_scope(thread: Mapping[str, Any], scope: StaleScope) -> bool:
+    """True when this run re-evaluated the lines of a GraphQL review thread."""
+    path = thread.get("path")
+    if not isinstance(path, str) or not path:
+        return scope.full
+    line = thread.get("line")
+    start = thread.get("startLine")
+    if not isinstance(line, int):
+        return scope.touches(path, (), outdated=True)
+    first = start if isinstance(start, int) and start <= line else line
+    return scope.touches(
+        path, range(first, line + 1), outdated=bool(thread.get("isOutdated"))
+    )
+
 
 # Review states `_list_prior_bot_reviews()` keeps -- every state a review can
 # be submitted in except PENDING (a draft review with no visible body; our
@@ -586,7 +611,8 @@ class GitHubProvider:
                 )
                 return reviews
             for review in resp.json() or []:
-                if (review.get("user") or {}).get("login") != c.bot_login:
+                login = (review.get("user") or {}).get("login")
+                if not isinstance(login, str) or login.casefold() != c.bot_login.casefold():
                     continue
                 if states is not None and review.get("state") not in states:
                     continue
@@ -725,10 +751,18 @@ class GitHubProvider:
 
         ``ledger`` holds bot-authored comments whose body is a valid ledger entry. Any other comment
         is ignored, even one that holds the tag. ``maintainer`` holds non-bot comments whose
-        ``author_association`` is OWNER, MEMBER or COLLABORATOR. Raises ``RuntimeError`` on an
-        HTTP error, a bad page or a bad comment on any page.
+        ``author_association`` is OWNER, MEMBER or COLLABORATOR, that are a rescan command, and whose
+        author has write access or higher (GHSA-w78g-2cr2-mhpm, F-C: an org member without write
+        access cannot resume a paused fork). Raises ``RuntimeError`` on an HTTP error, a bad page
+        or a bad comment on any page. A failed permission lookup only drops that comment.
         """
-        from ai_pr_review.review.fork_budget import MAINTAINER_ASSOCIATIONS, is_entry_body
+        from ai_pr_review.review.fork_budget import (
+            MAINTAINER_ASSOCIATIONS,
+            is_entry_body,
+            is_rescan_comment,
+        )
+
+        writers: dict[str, bool] = {}
 
         ledger: list[tuple[int, str]] = []
         maintainer: list[tuple[int, str]] = []
@@ -761,8 +795,13 @@ class GitHubProvider:
                         pr_author
                         and isinstance(commenter, str)
                         and commenter.casefold() != pr_author.casefold()
+                        and is_rescan_comment(body)
                     ):
-                        maintainer.append((item["id"], body))
+                        key = commenter.casefold()
+                        if key not in writers:
+                            writers[key] = self.has_write_permission(commenter)
+                        if writers[key]:
+                            maintainer.append((item["id"], body))
             url = _parse_next_link(resp.headers.get("link", ""))
             params = None
         return ledger, maintainer
@@ -2396,12 +2435,15 @@ class GitHubProvider:
     # ------------------------------------------------------------------
     # resolve_stale — marker-gated stale-thread resolution + review dismissal
     # ------------------------------------------------------------------
-    def resolve_stale(self, current_review_id: int | None = None) -> StaleResult:
+    def resolve_stale(
+        self, current_review_id: int | None = None, *, scope: StaleScope | None = None
+    ) -> StaleResult:
         # Single snapshot before any sub-calls write to self._errors; all new
         # entries from fetch_review_threads and _dismiss_stale_reviews are
         # collected via self._errors[errors_before:] at the end.
         errors_before = len(self._errors)
         threads = self.fetch_review_threads()
+        threads_complete = len(self._errors) == errors_before
         resolved = 0
         skipped_no_marker = 0
         thread_errors: list[str] = []
@@ -2428,6 +2470,10 @@ class GitHubProvider:
                 continue
             if not isinstance(thread_id, str):
                 continue
+            if scope is not None and not _thread_in_scope(thread, scope):
+                # GHSA-r6qw-75pj-xmjm: an incremental run did not look at
+                # this line again, so it cannot say the finding is gone.
+                continue
             ok, status, body_snippet = self.resolve_thread(thread_id)
             if not ok:
                 thread_errors.append(
@@ -2436,13 +2482,78 @@ class GitHubProvider:
                 continue
             resolved += 1
 
-        dismissed = self._dismiss_stale_reviews(threads, current_review_id)
+        dismissed = self._dismiss_stale_reviews(
+            threads, current_review_id, threads_complete=threads_complete
+        )
 
         return StaleResult(
             threads_resolved=resolved,
             reviews_dismissed=dismissed,
             threads_skipped_no_marker=skipped_no_marker,
             errors=tuple(thread_errors) + tuple(self._errors[errors_before:]),
+        )
+
+    def prior_blocking_findings(self) -> PriorBlockers:
+        """Earlier High/Critical bot findings with no clearing verdict.
+
+        GHSA-r6qw-75pj-xmjm. Reads every bot review (any state, because the
+        bot dismisses its own superseded reviews) and every review thread,
+        resolved or not. Resolving a thread does not clear a finding. Only a
+        `dismiss`, `false-positive`, `wont-fix` or `fixed` verdict does.
+        Fails closed: any read error returns `PriorBlockers.unknown()`.
+        """
+        errors_before = len(self._errors)
+        try:
+            reviews = self.list_bot_reviews()
+            thread_nodes = self.fetch_review_threads()
+            blockers = self._prior_blockers_from(reviews, thread_nodes)
+        except Exception as exc:  # noqa: BLE001 -- fail closed on any error
+            _log.warning(
+                "github: could not read earlier findings, so APPROVE is blocked "
+                "this run: %s", exc,
+            )
+            return PriorBlockers.unknown()
+        if len(self._errors) != errors_before:
+            _log.warning(
+                "github: could not read earlier findings, so APPROVE is blocked "
+                "this run: %s", "; ".join(self._errors[errors_before:]),
+            )
+            return PriorBlockers.unknown()
+        return PriorBlockers(blockers=blockers, hint=_PRIOR_BLOCKER_HINT)
+
+    def _prior_blockers_from(
+        self,
+        reviews: Sequence[Mapping[str, Any]],
+        thread_nodes: Sequence[Mapping[str, Any]],
+    ) -> tuple[PriorBlocker, ...]:
+        """Pure part of `prior_blocking_findings`: join review bodies and
+        threads that the caller already fetched (all bot-authored)."""
+        from ai_pr_review.vcs._blockers import collect_prior_blockers, scan_body
+        from ai_pr_review.vcs._canonical import merge_verdicts, parse_prior_thread
+        from ai_pr_review.vcs._finding_ids import _parse_existing_ids
+        from ai_pr_review.vcs.marker import extract_headline_map
+
+        bodies = [str(r.get("body") or "") for r in reviews]
+        bot = graphql_bot_login(self.config.bot_login)
+        thread_items: list[tuple[str, int | None, Sequence[str | None], str]] = []
+        for node in thread_nodes:
+            t = parse_prior_thread(node, bot_login=bot, id_map_bodies=bodies)
+            if t is None or t.severity is None:
+                continue
+            location = f"{t.path}:{t.line}" if t.path and t.line is not None else t.path
+            thread_items.append(
+                (t.severity, t.finding_id, [t.fingerprint, *t.prior_fingerprints], location)
+            )
+        return collect_prior_blockers(
+            body_items=[item for b in bodies for item in scan_body(b)],
+            fingerprint_items=[
+                (fp, sev)
+                for b in bodies
+                for fp, (sev, _inline) in (extract_headline_map(b) or {}).items()
+            ],
+            thread_items=thread_items,
+            verdicts=merge_verdicts(reviews),
+            id_map=_parse_existing_ids(bodies),
         )
 
     def fetch_review_threads(self) -> list[dict[str, Any]]:
@@ -2781,7 +2892,13 @@ class GitHubProvider:
             "author_login": login if isinstance(login, str) else "",
             "author_association": association if isinstance(association, str) else "",
         }
-        if (head_repo and head_repo.casefold() == base_repo.casefold()) or not read_approval:
+        same_repo = bool(head_repo) and head_repo.casefold() == base_repo.casefold()
+        if not same_repo and who["author_association"].strip().upper() == "COLLABORATOR":
+            # #1119: COLLABORATOR also covers read and triage roles. The gate trusts it only with
+            # write access, read here. A failed lookup gives "", which is never trusted.
+            who["author_permission"] = fetch_permission(
+                self.client, self.config.owner, self.config.repo, who["author_login"])
+        if same_repo or not read_approval:
             return ForkGateFacts(head_repo=head_repo, base_repo=base_repo, approval_state="", **who)
         c = self.config
         try:
@@ -2812,8 +2929,37 @@ class GitHubProvider:
                 break
         return ForkGateFacts(head_repo=head_repo, base_repo=base_repo, approval_state=state, **who)
 
-    def submit_approval(self, message: str) -> tuple[bool, int, str]:
+    def has_write_permission(self, login: str) -> bool:
+        """True only when the collaborator permission API gives *login* write access or higher on
+        this repository. Fails closed (see ``vcs/_permission.py``)."""
+        return has_write_permission(self.client, self.config.owner, self.config.repo, login)
+
+    def get_pr_author(self) -> str | None:
+        """The login of the pull request author, read fresh. ``None`` when it cannot be read."""
+        try:
+            resp = self.client.request("GET", self._pull_request_url())
+        except httpx.HTTPError as exc:
+            self._errors.append(f"get_pr_author: {type(exc).__name__}")
+            return None
+        if resp.status_code >= 400:
+            self._errors.append(f"get_pr_author: HTTP {resp.status_code}: {resp.text[:200]}")
+            return None
+        try:
+            user = resp.json().get("user")
+        except (ValueError, AttributeError):
+            self._errors.append("get_pr_author: unexpected response shape")
+            return None
+        login = user.get("login") if isinstance(user, dict) else None
+        if not isinstance(login, str) or not login:
+            self._errors.append("get_pr_author: the response has no author login")
+            return None
+        return login
+
+    def submit_approval(self, message: str, *, commit_id: str) -> tuple[bool, int, str]:
         """POST a standalone APPROVE review. Returns (ok, status, body_snippet).
+
+        GHSA-w78g-2cr2-mhpm: ``commit_id`` is required. It is the commit that the bot reviewed, so
+        the approval never lands on a newer head that nobody reviewed.
 
         A thin, lightweight primitive for the slash-command "approve on
         clear" path (issue #590): GitHub's REST API has no endpoint to
@@ -2827,9 +2973,8 @@ class GitHubProvider:
         path exists to post a whole findings summary (with an optional
         pre-APPROVE COMMENT review to carry inline comments GitHub disallows
         on an APPROVE payload) after a fresh analysis run. This primitive has
-        no findings to render and no inline comments to attach — it only
-        needs `commit_id` omitted (defaults to the PR's current head on
-        GitHub's side) and a short attribution body, mirroring
+        no findings to render and no inline comments to attach. It only
+        needs the pinned `commit_id` and a short attribution body, mirroring
         `dismiss_review`'s minimal-payload style.
 
         The `AI_APPROVAL_CEILING` guard (#858) lives caller-side, not here:
@@ -2840,7 +2985,7 @@ class GitHubProvider:
         resp = self.client.request(
             "POST",
             self._reviews_url(),
-            json_body={"body": message, "event": "APPROVE"},
+            json_body={"body": message, "event": "APPROVE", "commit_id": commit_id},
         )
         return resp.status_code < 400, resp.status_code, resp.text[:200]
 
@@ -3021,10 +3166,16 @@ class GitHubProvider:
         self,
         threads: Sequence[dict[str, Any]],
         current_review_id: int | None,
+        *,
+        threads_complete: bool = True,
     ) -> int:
         """Dismiss CHANGES_REQUESTED reviews from our bot whose threads are all
         resolved, but only when at least one such thread was authored by us
         (marker gate via thread-body check already applied above).
+
+        GHSA-r6qw-75pj-xmjm: also dismiss nothing while any High/Critical
+        bot finding on the PR has no clearing verdict, or when the reviews
+        or threads could not be read in full (`threads_complete=False`).
 
         current_review_id: the review ID the current run posted (may be an APPROVE
         or COMMENT review, not necessarily CHANGES_REQUESTED). Only this exact review
@@ -3039,8 +3190,24 @@ class GitHubProvider:
             # Cannot determine which CR review the current run posted (degraded path).
             # Leave all CR reviews intact rather than risk dismissing an active one.
             return 0
+        if not threads_complete:
+            return 0
 
+        errors_before = len(self._errors)
         reviews = self.list_bot_reviews()
+        if len(self._errors) != errors_before:
+            return 0
+        try:
+            open_blockers = self._prior_blockers_from(reviews, threads)
+        except Exception as exc:  # noqa: BLE001 -- fail closed on any error
+            _log.warning("github: could not read open findings, dismissing no review: %s", exc)
+            return 0
+        if open_blockers:
+            _log.info(
+                "github: %d High/Critical finding(s) still open (%s), dismissing no review",
+                len(open_blockers), ", ".join(b.label for b in open_blockers),
+            )
+            return 0
 
         # Map review id -> unresolved thread count, only counting threads
         # where the comment body carries OUR inline marker. See

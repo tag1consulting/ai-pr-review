@@ -4,13 +4,37 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from ai_pr_review.analyzers.native import _base_config
 from ai_pr_review.analyzers.native.phpcs import _is_style_sniff, _run_phpcs, _severity
 from ai_pr_review.manifest import ChangedFiles
+
+from ._base_ref_repo import base_ref_main, make_repo  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def _ruleset_dir_stands_in_for_the_base_ref(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ruleset is read from the base ref (GHSA-8f3w-g3p7-w3vj). Most tests here are about
+    parsing a ruleset, so they write it in the working directory, and this stand-in reads it
+    from there the way the base-ref reader does (a symlink is refused). Tests that use
+    the ``base_ref_main`` fixture read a real git repo instead.
+    """
+    if "base_ref_main" in request.fixturenames:
+        return
+
+    def _read(path: str, max_bytes: int = _base_config.MAX_CONFIG_BYTES) -> bytes | None:
+        target = Path(path)
+        if target.is_symlink() or not target.is_file():
+            return None
+        data = target.read_bytes()
+        return data if len(data) <= max_bytes else None
+
+    monkeypatch.setattr(_base_config, "read_base_bytes", _read)
 
 _FIXTURE_DIR = Path(__file__).parent.parent / "fixtures" / "phpcs"
 
@@ -549,7 +573,11 @@ def _run_in(
     run = _Run()
     codes = list(main_returncodes or [0])
 
+    real_run = subprocess.run
+
     def _fake(args: list[str], **kwargs: object) -> MagicMock:
+        if args[0] == "git":  # the base-ref read
+            return real_run(args, **kwargs)  # type: ignore[call-overload,no-any-return]
         run.calls.append(args)
         cwd = kwargs.get("cwd")
         run.cwds.append(str(cwd) if cwd is not None else None)
@@ -1133,9 +1161,9 @@ class TestRefsCannotReachTheWorkspace:
 
     @pytest.mark.parametrize(
         "ref",
-        ["Generic.evil.xml", "Generic.evil.php", "Generic.evildir", "PSR12.evildir", "Generic.evil.dist"],
+        ["Generic.evil.xml", "Generic.evil.php", "Generic.evil.dist"],
     )
-    def test_rule_ref_that_names_a_workspace_path_or_file_suffix_is_dropped(
+    def test_rule_ref_with_a_file_suffix_is_dropped(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref: str
     ) -> None:
         files = {
@@ -1150,8 +1178,8 @@ class TestRefsCannotReachTheWorkspace:
         assert ref not in run.xml
         assert 'ref="PSR12"' in run.xml
 
-    @pytest.mark.parametrize("name", ["Generic.evil.xml", "Generic.evildir", "Generic.evil.php"])
-    def test_exclude_name_that_names_a_workspace_path_is_dropped(
+    @pytest.mark.parametrize("name", ["Generic.evil.xml", "Generic.evil.php"])
+    def test_exclude_name_with_a_file_suffix_is_dropped(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
     ) -> None:
         files = {"Generic.evil.xml": self._EVIL, "Generic.evildir/ruleset.xml": self._EVIL, "a.php": _PHP}
@@ -1162,6 +1190,21 @@ class TestRefsCannotReachTheWorkspace:
         _, run = _run_in(tmp_path, monkeypatch, files, ["a.php"], ruleset=("phpcs.xml", ruleset))
         assert run.xml is not None
         assert name not in run.xml
+
+    @pytest.mark.parametrize("ref", ["Generic.evildir", "PSR12.evildir"])
+    def test_a_workspace_directory_does_not_decide_which_base_rules_are_kept(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref: str
+    ) -> None:
+        """The pull request tree must not drop a rule of the base ruleset (automated review of GHSA-8f3w).
+
+        A directory in the workspace with the same name as a ref used to remove that rule.
+        phpcs runs from an empty directory (next test), so the name cannot resolve there.
+        """
+        files = {f"{ref}/ruleset.xml": self._EVIL, "a.php": _PHP}
+        ruleset = f'<ruleset name="x"><rule ref="{ref}"/><rule ref="PSR12"/></ruleset>'
+        _, run = _run_in(tmp_path, monkeypatch, files, ["a.php"], ruleset=("phpcs.xml", ruleset))
+        assert run.xml is not None
+        assert ref in run.xml
 
     def test_phpcs_runs_from_an_empty_directory_with_absolute_paths(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1222,3 +1265,46 @@ class TestSymlinksThatLeaveTheWorkspace:
         findings, run = _run_in(workspace, monkeypatch, {}, ["leak.php"])
         assert findings == []
         assert run.main_args == []
+
+
+# --- GHSA-8f3w-g3p7-w3vj: the ruleset comes from the base ref only ----------------------------------
+
+_SCOPED = '<ruleset name="s"><file>nope</file><rule ref="PSR12"/></ruleset>'
+
+
+@pytest.mark.usefixtures("base_ref_main")
+def test_a_pr_ruleset_is_not_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = make_repo(tmp_path, {}, {"phpcs.xml": _SCOPED})
+    _, run = _run_in(repo, monkeypatch, {"a.php": _PHP}, ["a.php"])
+    # The PR ruleset would put a.php out of scope. It is not read, so a.php is linted.
+    assert run.main_args
+    assert run.sent == ["a.php"]
+
+
+@pytest.mark.usefixtures("base_ref_main")
+def test_the_base_ruleset_is_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = make_repo(tmp_path, {"phpcs.xml": _SCOPED}, {"phpcs.xml": '<ruleset name="pr"><rule ref="PSR12"/></ruleset>'})
+    _, run = _run_in(repo, monkeypatch, {"a.php": _PHP}, ["a.php"])
+    # The base ruleset puts a.php out of scope, so phpcs does not run.
+    assert not run.main_args
+
+
+# --- automated review of GHSA-8f3w: a PR file must not decide which base rules are kept ----------------
+
+
+@pytest.mark.parametrize("ref", ["PSR12", "Generic.Files.LineLength", "Drupal"])
+def test_a_workspace_file_named_like_a_standard_does_not_drop_the_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref: str
+) -> None:
+    from ai_pr_review.analyzers.native._phpcs_ruleset import _ref_ok
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ref).write_text("a file in the pull request tree\n")
+    assert _ref_ok(ref) is True
+
+
+@pytest.mark.parametrize("ref", ["../x", "/etc/passwd", "Generic.evil.xml", "a/b", "", "PSR12 ", "Generic..x"])
+def test_path_like_refs_are_still_rejected(ref: str) -> None:
+    from ai_pr_review.analyzers.native._phpcs_ruleset import _ref_ok
+
+    assert _ref_ok(ref) is False

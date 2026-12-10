@@ -162,8 +162,9 @@ jobs:
         env:
           FORCE_FULL_DIFF: ${{ contains(github.event.pull_request.labels.*.name, 'ai-review-rescan') }}
           # Fork pull request settings (docs/fork-prs.md). An unset variable is an empty string,
-          # which gives the engine default (the block policy). An empty trusted list would trust
-          # nobody, so it needs the fallback. To trust nobody, set AI_FORK_TRUST_NOBODY=true.
+          # which gives the engine default (the block policy). The trusted list has a fallback
+          # because an unset repository variable reads as an empty string, so an empty value
+          # never reaches the engine. To trust nobody, set AI_FORK_TRUST_NOBODY=true.
           AI_FORK_POLICY: ${{ vars.AI_FORK_POLICY }}
           AI_FORK_TRUSTED_ASSOCIATIONS: ${{ vars.AI_FORK_TRUSTED_ASSOCIATIONS || 'OWNER,COLLABORATOR' }}
           AI_FORK_TRUST_NOBODY: ${{ vars.AI_FORK_TRUST_NOBODY }}
@@ -340,7 +341,7 @@ jobs:
       # AI_REVIEW_FEEDBACK_LOOP gates the feedback-command job which handles
       # /ai-pr-review false-positive | wont-fix | feedback | explain | revise.
       # Persistent feedback commands require GH_TOKEN with contents:write on
-      # the ai-pr-review-bot branch. OWNER/MEMBER only (enforced upstream).
+      # the ai-pr-review-bot branch. Organization members with write access only (enforced upstream).
       enable-feedback-loop: ${{ vars.AI_REVIEW_FEEDBACK_LOOP || 'false' }}
       # --- Analyzer / agent filtering (Python engine) ---
       # Forwarded to rescan and review-full to keep them in sync with the

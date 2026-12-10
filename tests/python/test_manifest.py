@@ -216,10 +216,11 @@ def test_changed_file_symlinked_outside_workspace_is_dropped(tmp_path, monkeypat
     (work / "src" / "ok.py").write_text("x = 1\n")
     (work / "link.py").symlink_to(outside / "secret.py")
     (work / "linkdir").symlink_to(outside, target_is_directory=True)
-    (work / "inner.py").symlink_to(work / "src" / "ok.py")  # stays inside
+    # GHSA-54vm-c3rx-j87h: a link that stays inside is dropped too.
+    (work / "inner.py").symlink_to(work / "src" / "ok.py")
     monkeypatch.chdir(work)
 
     paths = ["src/ok.py", "link.py", "linkdir/secret.py", "inner.py", "gone.py"]
     for cf in (build_changed_files(paths), parse_changed_files_payload(list(paths))):
-        assert cf.all_files == ["src/ok.py", "inner.py", "gone.py"]
-        assert cf.python == ["src/ok.py", "inner.py", "gone.py"]
+        assert cf.all_files == ["src/ok.py", "gone.py"]
+        assert cf.python == ["src/ok.py", "gone.py"]

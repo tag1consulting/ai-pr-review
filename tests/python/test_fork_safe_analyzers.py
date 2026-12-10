@@ -133,8 +133,10 @@ def _ruff_command(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     return list(seen["command"])
 
 
-def test_ruff_runs_isolated_on_a_fork_run_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    assert "--isolated" not in _ruff_command(monkeypatch, tmp_path)
+def test_ruff_never_reads_the_tree_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # GHSA-8f3w-g3p7-w3vj: with no base-ref config, ruff runs isolated on every run.
+    (tmp_path / "ruff.toml").write_text("lint.ignore = ['F']\n")
+    assert "--isolated" in _ruff_command(monkeypatch, tmp_path)
     _env.configure_fork_isolation(True)
     assert "--isolated" in _ruff_command(monkeypatch, tmp_path)
 
@@ -150,22 +152,21 @@ def _trufflehog_command(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tupl
     return list(run.call_args.args[0]), findings
 
 
-def test_trufflehog_ignores_the_repo_config_and_allowlist_on_a_fork_run(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-) -> None:
-    cmd, _ = _trufflehog_command(monkeypatch, tmp_path)
-    assert "--config" in cmd
-    _env.configure_fork_isolation(True)
-    cmd, _ = _trufflehog_command(monkeypatch, tmp_path)
-    assert "--config" not in cmd
+def test_trufflehog_never_uses_the_tree_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # GHSA-8f3w-g3p7-w3vj: the config comes from the base ref only, on a fork run and on any other run.
+    for fork_run in (False, True):
+        _env.configure_fork_isolation(fork_run)
+        cmd, _ = _trufflehog_command(monkeypatch, tmp_path)
+        assert "--config" not in cmd
 
 
-def test_the_trufflehog_allowlist_is_not_loaded_on_a_fork_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    loaded: list[Path] = []
-    monkeypatch.setattr(trufflehog_mod, "_load_allowlist", lambda ws: loaded.append(ws) or set())
-    _env.configure_fork_isolation(True)
-    _trufflehog_command(monkeypatch, tmp_path)
-    assert loaded == []
+def test_the_trufflehog_allowlist_never_comes_from_the_tree(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    loaded: list[object] = []
+    monkeypatch.setattr(trufflehog_mod, "_load_allowlist", lambda text: loaded.append(text) or set())
+    for fork_run in (False, True):
+        _env.configure_fork_isolation(fork_run)
+        _trufflehog_command(monkeypatch, tmp_path)
+    assert loaded == [None, None]
 
 
 # --- suppressions ---------------------------------------------------------------------------------
@@ -189,7 +190,7 @@ def test_a_bad_regex_drops_only_that_rule(tmp_path: Path, capsys: pytest.Capture
     _rules_file(script / "config", [_rule("global-ok", "needle")])
     ws = tmp_path / "ws"
     _rules_file(ws / ".ai-pr-review", [_rule("bad", "("), _rule("local-ok", "other")])
-    rules = load_rules(str(script), workspace=str(ws))
+    rules = load_rules(str(script), workspace=str(ws), local_source="workspace")
     assert [r.id for r in rules] == ["global-ok", "local-ok"]
     err = capsys.readouterr().err
     assert "'bad'" in err and "The other rules stay" in err
@@ -210,8 +211,8 @@ def _base_ref_repo(tmp_path: Path) -> Path:
     _git(ws, "add", ".")
     _git(ws, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base")
     _git(ws, "update-ref", "refs/remotes/origin/main", "HEAD")
-    # The fork tree rewrites the file and adds a rule that would silence everything.
-    _rules_file(ws / ".ai-pr-review", [_rule("fork-rule", ".*")])
+    # The fork tree rewrites the file with a rule of its own.
+    _rules_file(ws / ".ai-pr-review", [_rule("fork-rule", "needle")])
     return ws
 
 
@@ -219,8 +220,8 @@ def test_a_fork_run_reads_local_suppressions_from_the_base_ref_not_the_tree(tmp_
     ws = _base_ref_repo(tmp_path)
     script = tmp_path / "script"
     _rules_file(script / "config", [])
-    from_tree = load_rules(str(script), workspace=str(ws))
-    assert [r.id for r in from_tree] == ["fork-rule"]  # a normal run keeps reading the workspace
+    from_tree = load_rules(str(script), workspace=str(ws), local_source="workspace")
+    assert [r.id for r in from_tree] == ["fork-rule"]  # only the workspace source reads the tree
     from_base = load_rules(str(script), workspace=str(ws), base_ref="main", local_source="base-ref")
     assert [r.id for r in from_base] == ["base-rule"]
 
@@ -437,7 +438,7 @@ async def test_the_runtime_passes_the_fork_arguments_and_names_the_skipped_analy
         result = await _build(_provider(association), tmp_path)
     assert isinstance(result, ReviewRuntime)
     assert run_mock.await_args.kwargs["fork_run"] is fork
-    assert load_mock.call_args.kwargs["local_source"] == ("base-ref" if fork else "workspace")
+    assert load_mock.call_args.kwargs["local_source"] == "base-ref"  # the default for every run
     assert load_mock.call_args.kwargs["base_ref"] == "main"
     notice = result.not_reviewed_notice
     assert ("`eslint`" in notice and "`shellcheck`" in notice and "`ruff`" not in notice) is fork
@@ -483,17 +484,17 @@ def test_global_extraheader_and_credentialed_url_rewrite_pause(tmp_path: Path, k
     assert "pw@" not in reason.split("(", 1)[-1] or "url." in reason
 
 
-def test_phpcs_ignores_the_repo_ruleset_on_a_fork_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    from ai_pr_review.analyzers import _env
+def test_phpcs_reads_the_base_ruleset_on_a_fork_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    # GHSA-8f3w-g3p7-w3vj: the ruleset comes from the base ref, which a fork cannot change,
+    # so a fork run uses it too.
     from ai_pr_review.analyzers.native import phpcs
 
     called: list[bool] = []
     monkeypatch.setattr(phpcs, "_installed_standards", lambda: {"PSR12": "/x"})
     monkeypatch.setattr(phpcs, "_find_repo_ruleset", lambda: called.append(True) or None)
-    monkeypatch.setattr(_env, "_fork_isolated", True, raising=False)
-    monkeypatch.setattr(phpcs, "fork_isolated", lambda: True)
+    _env.configure_fork_isolation(True)
     phpcs._plan_standard(["a.php"])
-    assert called == []
+    assert called == [True]
 
 
 def test_pause_text_hides_user_info_in_a_config_key(tmp_path: Path) -> None:

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ai_pr_review.agents.dispatch import (
@@ -31,6 +31,12 @@ from ai_pr_review.review.outcome import (
     ReviewOutcome,
     cap_review_outcome,
     classify_review_outcome,
+)
+from ai_pr_review.vcs._blockers import (
+    PriorBlockers,
+    StaleScope,
+    drop_rereviewed,
+    render_notice,
 )
 from ai_pr_review.vcs.http import RetryExhaustedError
 from ai_pr_review.vcs.protocol import (
@@ -132,6 +138,36 @@ class OrchestrationConfig:
     # Show an evidence label and score beside each finding (findings/badge.py).
     # Display only. Mirrors ReviewConfig.finding_badges.
     finding_badges: bool = False
+    # GHSA-r6qw-75pj-xmjm: an incremental run resolves only the bot threads
+    # on lines its diff changed. Defaults to True, the safe value.
+    is_incremental: bool = True
+
+
+def _load_prior_blockers(provider: VcsProvider) -> PriorBlockers:
+    """Read the earlier open High/Critical findings (GHSA-r6qw-75pj-xmjm).
+
+    Fails closed: a provider without the method, an exception, or a result
+    of the wrong type all give `PriorBlockers.unknown()`, which blocks
+    APPROVE.
+    """
+    method = getattr(provider, "prior_blocking_findings", None)
+    if method is None:
+        logger.warning("provider has no prior_blocking_findings; APPROVE is blocked this run")
+        return PriorBlockers.unknown()
+    try:
+        prior = method()
+    except Exception as exc:  # noqa: BLE001 -- fail closed on any error
+        logger.warning("prior_blocking_findings failed, APPROVE is blocked this run: %s", exc)
+        return PriorBlockers.unknown()
+    if not isinstance(prior, PriorBlockers):
+        logger.warning("prior_blocking_findings returned %r; APPROVE is blocked this run", prior)
+        return PriorBlockers.unknown()
+    if prior.blocks_approval:
+        logger.warning(
+            "PRIOR_BLOCKERS known=%s open=%s",
+            prior.known, ",".join(b.label for b in prior.blockers) or "-",
+        )
+    return prior
 
 
 TokenRenderer = Callable[
@@ -181,6 +217,43 @@ def _log_agent_yield(agent_yield: dict[str, dict[str, object]], confidence_thres
             name, y["status"], y["emitted"], y["parsed"], y["below_threshold"],
             confidence_threshold, y["output_tokens"],
         )
+
+
+_UNREVIEWED_NOTICE_FILES = 5
+
+
+def _unreviewed_files_notice(files: Sequence[str]) -> str:
+    """The review-body line that says why an APPROVE became a COMMENT.
+
+    The names come from the PR, so each one goes through ``sanitize_bullet_text``
+    with backticks swapped out, and the list stops at a few names. Without this
+    line the author only sees that the review did not approve (GHSA-7qgj-qpm8-2hfc).
+    """
+    from ai_pr_review.vcs._blockers import UNREVIEWED_NOTICE_MARK, UNREVIEWED_NOTICE_PREFIX
+    from ai_pr_review.vcs._body import sanitize_bullet_text
+
+    if not files:
+        return ""
+    shown = ", ".join(
+        f"`{sanitize_bullet_text(f.replace('`', chr(39)))}`" for f in files[:_UNREVIEWED_NOTICE_FILES]
+    )
+    more = len(files) - _UNREVIEWED_NOTICE_FILES
+    if more > 0:
+        shown += f" and {more} more"
+    return (
+        f"{UNREVIEWED_NOTICE_PREFIX}{len(files)} {UNREVIEWED_NOTICE_MARK}, "
+        f"so no agent read them: {shown}."
+    )
+
+
+def _with_suppression_notice(usage_warning: str, count: int, rule_ids: Sequence[str]) -> str:
+    """Append the "N findings hidden by suppression rules" line to the warnings segment."""
+    from ai_pr_review.vcs._body import suppression_notice
+
+    notice = suppression_notice(count, rule_ids)
+    if not notice:
+        return usage_warning
+    return f"{usage_warning}\n\n{notice}" if usage_warning else notice
 
 
 def _failed_agent_label(failure: FailedAgent) -> str:
@@ -257,10 +330,14 @@ def _post_skip(
                 )
     outcome = cap_review_outcome(
         classify_review_outcome(
-            [_AsFindingLike(f) for f in kept], [f.name for f in failed_agents], cfg.mode
+            [_AsFindingLike(f) for f in kept], [f.name for f in failed_agents], cfg.mode,
+            prior_blockers=_load_prior_blockers(provider).labels(),
         ),
         cfg.approval_ceiling,
     )
+    # GHSA-7qgj-qpm8-2hfc: a skip posts no review, but `may_approve` still feeds
+    # `AI_FAIL_ON_FINDINGS`, so the same hidden-file veto applies here.
+    outcome = _block_approval_on_unreviewed_files(outcome, diff)
     skip_result = provider.post_skip_comment(skip_reason, findings=kept)
     return ReviewResult(
         findings=kept,
@@ -273,6 +350,25 @@ def _post_skip(
         skip_reason=skip_reason,
         context_window_rejected=context_window_rejected,
     )
+
+
+def _block_approval_on_unreviewed_files(
+    outcome: ReviewOutcome, diff: DiffContext
+) -> ReviewOutcome:
+    """Turn an APPROVE into COMMENT when a changed text file showed no hunks.
+
+    The reviewers did not see the content of such a file (GHSA-7qgj-qpm8-2hfc),
+    so the review is incomplete, the same as when an agent fails: the event
+    becomes COMMENT and ``may_approve`` becomes False. REQUEST_CHANGES is kept.
+    """
+    if not diff.unreviewed_text_files or not (outcome.may_approve or outcome.event == "APPROVE"):
+        return outcome
+    logger.warning(
+        "Not approving: %d changed text file(s) have no hunks in the reviewed diff.",
+        len(diff.unreviewed_text_files),
+    )
+    event = "COMMENT" if outcome.event == "APPROVE" else outcome.event
+    return replace(outcome, event=event, may_approve=False, incomplete=True)
 
 
 async def run_review(
@@ -392,7 +488,10 @@ async def run_review(
         raw_findings.extend(extraction.findings)
     _log_agent_yield(agent_yield, cfg.confidence_threshold)
     merged = merge_findings(raw_findings, confidence_threshold=cfg.confidence_threshold)
-    kept, _suppressed_count = apply_suppressions(merged, list(cfg.suppression_rules))
+    suppressed_ids: list[str] = []
+    kept, suppressed_count = apply_suppressions(
+        merged, list(cfg.suppression_rules), matched_rule_ids=suppressed_ids
+    )
 
     # Phase 2.5: diff-scope and rollup for native-analyzer findings.
     # Out-of-diff analyzer findings are capped to Low (or dropped) so that
@@ -453,14 +552,29 @@ async def run_review(
     # classify_review_outcome's Protocol declares severity: str; Finding's
     # Literal["Critical", ...] is technically a subtype but Protocol attrs
     # are invariant under mypy. Wrap to satisfy the type checker.
+    # GHSA-r6qw-75pj-xmjm: earlier open High/Critical findings also block
+    # APPROVE, so a clean incremental run cannot approve over them.
+    # A blocker clears on re-review only when every agent gave readable output.
+    # Re-reports come from the findings before the confidence, suppression and
+    # judge steps, so a weak or suppressed re-report still keeps the blocker.
+    prior_blockers = _load_prior_blockers(provider)
+    if not failures:
+        prior_blockers = drop_rereviewed(
+            prior_blockers,
+            StaleScope.from_diff(diff.diff_text, full=not cfg.is_incremental),
+            # A finding with no line number still keeps a blocker on its file.
+            [(f.file, f.line or 0) for f in raw_findings if f.file],
+        )
     outcome = cap_review_outcome(
         classify_review_outcome(
             [_AsFindingLike(f) for f in kept],
             [f.name for f in failures],
             cfg.mode,
+            prior_blockers=prior_blockers.labels(),
         ),
         cfg.approval_ceiling,
     )
+    outcome = _block_approval_on_unreviewed_files(outcome, diff)
 
     # Phase 3.5: render the token-usage block and (separately) its optional
     # high-usage warning line (#758; both fail-soft, "" disables insertion).
@@ -493,6 +607,21 @@ async def run_review(
                 "usage warning renderer raised (head_sha=%s): %s",
                 diff.head_sha, exc, exc_info=True,
             )
+    # The notice names the open earlier blockers. It also keeps them readable
+    # by the next run after this body replaces the one that listed them.
+    blocker_notice = render_notice(prior_blockers)
+    if blocker_notice:
+        usage_warning = blocker_notice + ("\n\n" + usage_warning if usage_warning else "")
+
+    # GHSA-2p82-w46c-x48v: say in the review body how many findings suppression
+    # rules hid, and which rules. It joins the warnings segment, so no provider changes.
+    usage_warning = _with_suppression_notice(usage_warning, suppressed_count, suppressed_ids)
+    # The notice goes in whatever the review event is. A run that ends in
+    # REQUEST_CHANGES has no APPROVE to downgrade, but a later slash verdict
+    # that clears every finding must still not approve over the unread files.
+    if diff.unreviewed_text_files:
+        veto_notice = _unreviewed_files_notice(diff.unreviewed_text_files)
+        usage_warning = f"{usage_warning}\n\n{veto_notice}" if usage_warning else veto_notice
 
     # Phase 4: post summary then findings (AC5 ordering).
     #
@@ -597,7 +726,10 @@ async def run_review(
     if summary_result.ok and not findings_failed:
         try:
             posted_review_id = findings_result.review_id if findings_result is not None else None
-            stale_result = provider.resolve_stale(current_review_id=posted_review_id)
+            stale_result = provider.resolve_stale(
+                current_review_id=posted_review_id,
+                scope=StaleScope.from_diff(diff.diff_text, full=not cfg.is_incremental),
+            )
         except RetryExhaustedError as exc:
             # Partial progress (threads resolved before the error) is lost here
             # because providers raise before returning a partial StaleResult.

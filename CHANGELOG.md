@@ -7,9 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **GHSA-p5gf-2hr5-2hgc:** the private-submodule workflow in `docs/installation-submodule.md` checks out with `persist-credentials: false` and uploads only the action source. If you followed an older version, rotate the personal access token.
+- **GHSA-8f3w-g3p7-w3vj:** every analyzer reads its configuration from the base branch on every run. This covers eslint (data config forms only), golangci-lint (no repository config), semgrep, ruff, shellcheck, hadolint, kube-linter, trufflehog, phpcs and the dep-exists registry settings. golangci-lint fetches missing Go modules from the public module proxy (`GOVCS=*:off`, no `,direct`, `go.sum` must match).
+- **GHSA-7qgj-qpm8-2hfc:** the diff drops a merge commit only when it is a clean merge of its parents, ignores the pull request's `.gitattributes` and `diff` settings, and shows submodule changes. A changed text file with no hunks, or a change to a binary file outside the common media, font, archive, document and database types, blocks APPROVE, and the review body names the files. Every ref is named as `refs/remotes/origin/<base>`, so a local branch cannot shadow it.
+- **GHSA-r6qw-75pj-xmjm:** earlier High and Critical findings block APPROVE and count for `AI_FAIL_ON_FINDINGS` until each is cleared, on GitHub, GitLab and Bitbucket. On Bitbucket, the pull request author cannot clear a finding with a verdict command. An incremental run resolves only the threads on lines that its diff changed. On GitHub, the slash-command auto-approve now refuses while any such finding has no verdict, including a finding that has no thread, a thread that was resolved without a verdict, and a verdict that failed to save. On Bitbucket with `AI_BITBUCKET_VERDICTS` off, only a full review clears a finding. A Bitbucket run that cannot identify the bot account cannot see its earlier summary comment, so it marks the new comment with the F0 sentinel.
+- **GHSA-2p82-w46c-x48v and #1120:** suppression rules come from the base branch. A catch-all rule is dropped with a warning. The review body states how many findings the rules hid and which rules hid them. A gated fork run always reads the policy file and the suppressions file from the base branch.
+- **GHSA-54vm-c3rx-j87h and #1125 item 2:** the changed-file list drops symlinks and `.git` paths. Symbol lookup skips hidden paths, symlinks and dependency directories. The engine redacts git credentials from every prompt on every run. Git launches read no system git config.
+- **GHSA-w78g-2cr2-mhpm, #1119 and F-C:** slash commands need write access for every commenter, checked with the collaborator permission API, organization members included. The PR author cannot approve their own pull request or clear a finding on it with a verdict (GitHub and Bitbucket, not GitLab). An approval is pinned to the reviewed commit. Resuming a paused fork review needs write access. The fork gate trusts a `COLLABORATOR` author only with write access. If you copied `comment-triggers.yml`, update your copy.
+- **`AI_FORK_TRUST_NOBODY` fails closed.** `on`, `y`, `t` and `enabled` now turn it on, and an unknown value turns it on with a warning. The override warning no longer says `=true` for another spelling. To trust no fork author under `AI_FORK_POLICY=auto`, set `AI_FORK_TRUST_NOBODY=true`. Do not use an empty `AI_FORK_TRUSTED_ASSOCIATIONS`, because a workflow cannot tell an empty variable from an unset one and uses the default. Do not use `NONE` either, because `NONE` is a real `author_association` value.
+- **#1125:** the composite action no longer writes the API key to `$GITHUB_ENV`, and the container action reads `github.actor` from `env`. Every documented checkout sets `persist-credentials: false`.
+
+### Changed
+
+- **Context enrichment works for Kotlin, Swift, C#, Scala, Terraform, YAML, SQL, Lua, Perl, C++ and Dockerfile.** Before, the C++ language key did not match and a Dockerfile was never detected. A project's own source under `node_modules`, `vendor`, `dist`, `build`, `target` or `__pycache__` is not searched for definitions.
+
 ### Fixed
 
 - **Context enrichment and `docs-api-check` work with `tree-sitter-language-pack` 2.x.** Release 2.0.0 removed `get_parser`, so the import failed and both features turned themselves off with a warning, and `mypy --strict` failed. The code now builds the parser with `tree_sitter.Parser(get_language(name))`. `get_language` exists in every release from 0.7.0, so the `>=0.7.0` bound stays. The `context` extra now lists `tree-sitter>=0.23`, because the code imports it directly.
+
+See [v2.26.0](docs/version-history/v2.26.0.md) for the upgrade warnings.
 
 ## [2.25.0] - 2026-12-04
 

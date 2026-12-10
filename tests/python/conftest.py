@@ -48,6 +48,16 @@ def _reset_fork_isolation_state():
 
 
 @pytest.fixture(autouse=True)
+def _reset_analyzer_base_ref():
+    """The analyzer base ref is run-wide module state, set by build_review_runtime: never let one test leak it."""
+    from ai_pr_review.analyzers.native import _base_config
+
+    _base_config.configure_base_ref("")
+    yield
+    _base_config.configure_base_ref("")
+
+
+@pytest.fixture(autouse=True)
 def _no_persisted_credential_in_the_test_workspace(monkeypatch: pytest.MonkeyPatch):
     """CI checks the repository out with a stored credential in .git/config, which the fork gate
     (rightly) pauses on. Tests that are not about that check must not depend on the checkout.

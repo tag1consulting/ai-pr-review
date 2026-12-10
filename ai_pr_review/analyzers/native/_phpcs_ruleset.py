@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
+from ai_pr_review.analyzers.native import _base_config
 from ai_pr_review.analyzers.native._phpcs_patterns import _relative_pattern_matches
 
 logger = logging.getLogger(__name__)
@@ -28,9 +29,9 @@ _DOCTYPE_RE = re.compile(rb"<!\s*(DOCTYPE|ENTITY)", re.IGNORECASE)
 # That alone is not enough: phpcs resolves a ref that is not a sniff code with
 # `is_file()` and `is_dir()` against its working directory and then loads it as
 # a ruleset, so `Generic.evil.xml` or `Generic.evildir` could make phpcs load
-# PHP from the workspace. `_ref_ok` rejects those shapes, and phpcs also runs
-# from an empty directory (`_trusted_cwd`), so a ref cannot resolve to a
-# workspace path even if a shape gets through.
+# PHP from the workspace. `_ref_ok` rejects those shapes. phpcs also runs from an
+# empty directory (`_trusted_cwd`), so a ref cannot resolve to a workspace path
+# even if a shape gets through. `_ref_ok` never looks at the workspace.
 _REF_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_]+){0,3}$")
 _FILE_LIKE_SUFFIXES = frozenset({"xml", "php", "dist", "inc", "yml", "yaml", "json", "txt"})
 _PROP_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
@@ -60,14 +61,13 @@ class _RepoRuleset:
 
 
 def _ref_ok(ref: str) -> bool:
-    """Is *ref* a standard name or sniff code, and not a path in the workspace?"""
+    """Is *ref* a standard name or sniff code, and not a path-like name?"""
     if not _REF_RE.match(ref):
         return False
-    if ref.rsplit(".", 1)[-1].lower() in _FILE_LIKE_SUFFIXES and "." in ref:
-        return False
-    # A backstop for any shape the checks above miss. A name that exists as a
-    # file, directory or symlink in the workspace is never a sniff code.
-    return not (Path(ref).exists() or Path(ref).is_symlink())
+    # No check against the workspace: the PR tree must not decide which rules of the
+    # base ruleset are kept. phpcs runs from an empty directory, so a ref cannot
+    # resolve to a workspace path.
+    return not (ref.rsplit(".", 1)[-1].lower() in _FILE_LIKE_SUFFIXES and "." in ref)
 
 
 def _pattern_ok(pattern: str) -> bool:
@@ -127,15 +127,20 @@ class _Drops:
 
 
 def _find_repo_ruleset() -> Path | None:
-    """Return the first repo ruleset in the working directory, in phpcs's own order."""
+    """Return a copy of the first repo ruleset on the base ref, in phpcs's own order.
+
+    The ruleset is read from the base ref only, never from the pull request tree
+    (GHSA-8f3w-g3p7-w3vj). Otherwise a PR could drop rules or widen excludes for
+    itself. A symlink on the base ref is not read. The copy keeps the file name
+    and sits outside the workspace. It is still read only as data, and
+    `_parse_repo_ruleset` checks its size and encoding.
+    """
     for name in _RULESET_NAMES:
-        candidate = Path(name)
-        # A symlink could point at any file on the runner. Never follow one.
-        if candidate.is_symlink():
-            logger.warning("[ai-pr-review] WARNING: ignoring symlinked phpcs ruleset %s.", name)
-            continue
-        if candidate.is_file():
-            return candidate
+        # Above the parse limit, so an oversized ruleset still reaches the parser,
+        # which rejects it and picks the style-neutral fallback.
+        data = _base_config.read_base_bytes(name, max_bytes=4 * _MAX_RULESET_BYTES)
+        if data is not None:
+            return _base_config.materialize("phpcs", name, data)
     return None
 
 

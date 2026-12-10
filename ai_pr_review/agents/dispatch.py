@@ -431,19 +431,37 @@ def _unique_language_labels(changed_files: list[str]) -> list[str]:
     return labels
 
 
+# `detect_language()` returns display keys. Context enrichment (tree-sitter
+# and symbol lookup) uses other names for some of them.
+_ENRICHMENT_KEY: dict[str, str] = {"c++": "cpp"}
+
+
+def _enrichment_language(path: str) -> str:
+    """Lowercase language key for one path, in the names enrichment uses."""
+    base = path.rsplit("/", 1)[-1]
+    lowered = base.lower()
+    if base.startswith("Dockerfile") or lowered.endswith(".dockerfile"):
+        return "dockerfile"
+    ext = base.rsplit(".", 1)[-1].lower() if "." in base else ""
+    label = detect_language(ext)
+    if not label:
+        return ""
+    lang = label.lower()
+    return _ENRICHMENT_KEY.get(lang, lang)
+
+
 def _detect_primary_language(changed_files: list[str]) -> str:
     """Return the most common language key from a list of file paths.
 
     Delegates to detect_language() so the extension mapping stays in sync
     with the single source of truth (_EXT_MAP in ai_pr_review.languages).
-    Returns a lowercase label for tree-sitter grammar selection.
+    A Dockerfile has no extension, so it is found by name. The key is the one
+    that tree-sitter grammar selection and symbol lookup use (``cpp``, not ``c++``).
     """
     counts: dict[str, int] = {}
     for f in changed_files:
-        ext = f.rsplit(".", 1)[-1].lower() if "." in f else ""
-        label = detect_language(ext)
-        if label:
-            lang = label.lower()
+        lang = _enrichment_language(f)
+        if lang:
             counts[lang] = counts.get(lang, 0) + 1
     if not counts:
         return ""

@@ -356,7 +356,7 @@ def test_the_pause_text_names_who_can_resume_correctly() -> None:
         backend.add(cents=10)
     with pytest.raises(ForkBudgetPause) as stop:
         _budget(backend).precheck()
-    assert "owner, member or collaborator" in stop.value.reason and "write access" not in stop.value.reason
+    assert "write access" in stop.value.reason and "other than the pull request author" in stop.value.reason
 
 
 @pytest.mark.parametrize("body", [
@@ -529,7 +529,13 @@ def _provider(handler: Callable[[httpx.Request], httpx.Response]) -> GitHubProvi
 
 
 def _comments(*items: dict[str, Any]) -> Callable[[httpx.Request], httpx.Response]:
-    return lambda _req: httpx.Response(200, json=list(items))
+    """Serve the comment list. Every commenter has write access here. The permission rule for a
+    rescan credit has its own tests in ``tests/python/vcs/test_slash_authorization.py``."""
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/permission"):
+            return httpx.Response(200, json={"permission": "write"})
+        return httpx.Response(200, json=list(items))
+    return handler
 
 
 def test_a_forged_ledger_comment_from_a_non_bot_is_ignored() -> None:

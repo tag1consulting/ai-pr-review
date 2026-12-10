@@ -169,7 +169,7 @@ async def run_summarizer(
         system_prompt = build_summarizer_system_prompt(prompt_path)
 
         commit_log = ""
-        _git_cmd = ["git", *GIT_SAFE_ARGS, "log", "--format=%h %s%n%b", "--max-count=20", f"origin/{base_ref}..HEAD"]
+        _git_cmd = ["git", *GIT_SAFE_ARGS, "log", "--format=%h %s%n%b", "--max-count=20", f"refs/remotes/origin/{base_ref}..HEAD"]
         proc: subprocess.CompletedProcess[str] | None = None
         try:
             proc = await anyio.to_thread.run_sync(
@@ -338,7 +338,7 @@ async def run_issue_linker(
         system_prompt = prompt_path.read_text()
 
         commit_log = ""
-        _git_cmd = ["git", *GIT_SAFE_ARGS, "log", "--format=%h %s%n%b", "--max-count=20", f"origin/{base_ref}..HEAD"]
+        _git_cmd = ["git", *GIT_SAFE_ARGS, "log", "--format=%h %s%n%b", "--max-count=20", f"refs/remotes/origin/{base_ref}..HEAD"]
 
         def _run_git_log() -> subprocess.CompletedProcess[str] | None:
             try:

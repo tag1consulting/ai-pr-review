@@ -95,6 +95,9 @@ class SkipPlan:
     analyzer_diff_scope: str = "cap"
     """Mirrors ``OrchestrationConfig.analyzer_diff_scope`` ("cap"/"drop"/"off")."""
     is_incremental: bool = False
+    unreviewed_text_files: tuple[str, ...] = ()
+    """Text files the diff shows no hunks for. The skip path passes them to the
+    approval veto, so a skipped run cannot approve a PR with unreviewed files."""
     fork_output_clamp: bool = False
     """True when the run has a fork profile (story 17-11). The CLI posts the skip comment inside the
     fork output clamp, and the review event stays capped at COMMENT."""
@@ -167,6 +170,14 @@ class ReviewRuntime:
     # Story 17-7: the daily spend ledger, set with fork_budget. cli.py settles its entry too.
     fork_spend: ForkSpend | None = None
     fork_spend_reservation: SpendReservation | None = None
+
+
+def _unreviewed_text_files(payload: dict[str, object]) -> tuple[str, ...]:
+    """The compute payload's ``unreviewed_text_files`` as a tuple of paths."""
+    raw = payload.get("unreviewed_text_files")
+    if not isinstance(raw, list):
+        return ()
+    return tuple(str(p) for p in raw)
 
 
 def _merge_allowlist(
@@ -313,6 +324,11 @@ def _apply_fork_gate(
                 reason=credential, provider=provider, is_fork_gate_skip=True, fork_output_clamp=True), None
     if decision.gated:
         logger.info("fork gate: fork pull request allowed (policy %s, mode %s)", config.fork_policy, decision.mode)
+        # #1120: a gated fork run reads policy.yml and local suppressions from the base ref.
+        from ai_pr_review.policy import trusted_config_source
+        source = trusted_config_source(config.policy_source, gated=True)
+        if source != config.policy_source:
+            config = config.model_copy(update={"policy_source": source})
     ceiling = _fork_ceiling(config)
     if decision.profile is not None:
         # A stranger's run never gets more than the fork ceiling, even when AI_MAX_COST_USD is larger.
@@ -452,6 +468,9 @@ async def build_review_runtime(
     diff_text = str(payload.get("diff") or "")
     head_sha = str(payload.get("head") or config.head_sha)
     base_ref = str(payload.get("base") or config.base_ref)
+    # Analyzers read their config from this ref only, never from the PR tree (GHSA-8f3w-g3p7-w3vj).
+    from ai_pr_review.analyzers.native._base_config import configure_base_ref
+    configure_base_ref(base_ref)
     manifest_text = str(payload.get("manifest") or "")
     is_incremental = bool(payload.get("is_incremental"))
 
@@ -811,9 +830,10 @@ async def build_review_runtime(
         suppression_rules = tuple(
             _load_suppression_rules(
                 str(script_dir), workspace=".",
-                # A fork tree is attacker content. A fork run reads local rules from the base ref.
+                # Same source as policy.yml (GHSA-2p82-w46c-x48v): the base ref unless the
+                # operator set AI_POLICY_SOURCE=workspace. The fork gate pins a fork run to it.
                 base_ref=base_ref,
-                local_source="base-ref" if fork_profile is not None else "workspace",
+                local_source=config.policy_source,
             )
         )
     except Exception as exc:
@@ -958,6 +978,7 @@ async def build_review_runtime(
             suppression_rules=suppression_rules,
             analyzer_diff_scope=config.analyzer_diff_scope,
             is_incremental=is_incremental,
+            unreviewed_text_files=_unreviewed_text_files(payload),
         )
     except CostCeilingExceeded as exc:
         # #896: carry the analyzer/SARIF findings (already suppression-rule-
@@ -975,6 +996,7 @@ async def build_review_runtime(
             suppression_rules=suppression_rules,
             analyzer_diff_scope=config.analyzer_diff_scope,
             is_incremental=is_incremental,
+            unreviewed_text_files=_unreviewed_text_files(payload),
         )
     except Exception as exc:
         if fork_profile is not None:
@@ -1034,12 +1056,17 @@ async def build_review_runtime(
         judge_model=config.model_standard,
         judge_prompt_path=_judge_prompt_resolved,
         finding_badges=config.finding_badges,
+        is_incremental=is_incremental,
     )
 
     return ReviewRuntime(
         config=config,
         provider=provider,
-        diff=DiffContext(diff_text=diff_text, head_sha=head_sha),
+        diff=DiffContext(
+            diff_text=diff_text,
+            head_sha=head_sha,
+            unreviewed_text_files=_unreviewed_text_files(payload),
+        ),
         summary_prefix=summary_prefix,
         is_incremental=is_incremental,
         manifest_text=manifest_text,

@@ -86,7 +86,7 @@ Commit and merge the workflow file. After it lands on your default branch, post 
 
 Forces a full-diff re-review of the PR and bypasses the SHA watermark. Use this command when you want a fresh review after a series of small fixup commits.
 
-On a fork PR that the engine paused at a cap, `rescan` also resumes it. One `rescan` by an owner, member or collaborator adds exactly one run, and `AI_FORK_MAX_COST_USD` (2 USD by default), to the budget of that PR. It does not reset the run count and does not change the author cap or the daily cap. The `slash-commands.yml` workflow forwards all seven fork settings (`AI_FORK_POLICY`, `AI_FORK_TRUSTED_ASSOCIATIONS`, `AI_FORK_TRUST_NOBODY`, `AI_FORK_MAX_COST_USD`, `AI_FORK_DAILY_MAX_COST_USD`, `AI_FORK_DAILY_RESERVED_SHARE` and `AI_FAIL_ON_FORK_GATE`) from the repository variables of the calling repository, not from the environment of your review job. See [Fork pull requests](fork-prs).
+On a fork PR that the engine paused at a cap, `rescan` also resumes it. One `rescan` by a user with write access to the repository, other than the PR author, adds exactly one run, and `AI_FORK_MAX_COST_USD` (2 USD by default), to the budget of that PR. It does not reset the run count and does not change the author cap or the daily cap. The `slash-commands.yml` workflow forwards all seven fork settings (`AI_FORK_POLICY`, `AI_FORK_TRUSTED_ASSOCIATIONS`, `AI_FORK_TRUST_NOBODY`, `AI_FORK_MAX_COST_USD`, `AI_FORK_DAILY_MAX_COST_USD`, `AI_FORK_DAILY_RESERVED_SHARE` and `AI_FAIL_ON_FORK_GATE`) from the repository variables of the calling repository, not from the environment of your review job. See [Fork pull requests](fork-prs).
 
 ### `/ai-pr-review review-full`
 
@@ -100,7 +100,7 @@ Adds the `skip-ai-review` label to the PR. The label stops the next automated re
 
 ### `/ai-pr-review dismiss`
 
-Marks a specific AI review finding as a false positive. `false-positive` and `wont-fix` (below) use the exact same dismissal mechanics when you post them as a reply to an inline finding. This page describes `dismiss` first because thread resolution needs no learning-loop setup. `dismiss` is also an alias of `false-positive`. If `AI_FEEDBACK_LOOP` is on and the commenter is `OWNER` or `MEMBER`, it also writes an entry to the learning-loop store (see [Learning loop](learning-loop#supported-commands)).
+Marks a specific AI review finding as a false positive. `false-positive` and `wont-fix` (below) use the exact same dismissal mechanics when you post them as a reply to an inline finding. This page describes `dismiss` first because thread resolution needs no learning-loop setup. `dismiss` is also an alias of `false-positive`. If `AI_FEEDBACK_LOOP` is on and the commenter is an organization member with write access, it also writes an entry to the learning-loop store (see [Learning loop](learning-loop#supported-commands)).
 
 #### For inline findings (reply on the review thread)
 
@@ -109,7 +109,7 @@ Post the command as a **reply to the inline review comment of the bot**. The wor
 2. It resolves the review thread that contains the finding.
 3. It checks whether any unresolved threads remain on the same review.
 4. If all threads are resolved, it dismisses the `CHANGES_REQUESTED` review with an attribution message.
-5. Suppose the command cleared the **last** active finding across **every** `CHANGES_REQUESTED` review on the PR (not only the review that the workflow dismisses), and the actor is `OWNER` or `MEMBER`. Then the bot also submits a new **APPROVE** review. See [Auto-approve on clear](#auto-approve-on-clear) below.
+5. Suppose the command cleared the **last** active finding across **every** `CHANGES_REQUESTED` review on the PR (not only the review that the workflow dismisses), and the actor is an org member with write access who is not the PR author. Then the bot also submits a new **APPROVE** review. See [Auto-approve on clear](#auto-approve-on-clear) below.
 
 This process lets you dismiss findings one at a time. Suppose a review has three findings and only one is a false positive. If you dismiss that one, the `CHANGES_REQUESTED` state stays in place until you also resolve the remaining threads.
 
@@ -127,7 +127,7 @@ The workflow accepts both `F1` and `[F1]` (the bracketed form in the review body
 
 Suppose you post `/ai-pr-review dismiss` without an ID as a top-level PR comment. The bot then replies with the list of active body-level finding IDs and the correct syntax.
 
-When all **inline** review threads are resolved, the workflow dismisses the `CHANGES_REQUESTED` review automatically. This is the same behavior as the inline path, and it includes the auto-approve check described below.
+When all **inline** review threads are resolved, the workflow dismisses the `CHANGES_REQUESTED` review automatically. This is the same behavior as the inline path. The auto-approve check described below runs only for a reply on an inline thread. In the shipped `slash-commands.yml`, the `dismiss-finding` job (inline reply) sets `SLASH_APPROVE_ALLOWED`, and the `dismiss-body-finding` job (a top-level comment such as `dismiss F<n>`) does not, so a top-level comment never approves. The engine runs the same check for a body-level verdict when a workflow sets `SLASH_APPROVE_ALLOWED` for that job. `fixed` never approves.
 
 ### `/ai-pr-review false-positive [F<n>] [reason]`
 
@@ -159,7 +159,13 @@ This command has the same setup requirements as `false-positive`.
 
 Suppose a `dismiss`, `false-positive`, or `wont-fix` reply clears the **last** unresolved finding across **every** bot-authored `CHANGES_REQUESTED` review on the PR. This includes reviews other than the review that the cleared finding belonged to. The bot then dismisses the remaining review or reviews and submits a new **APPROVE** review. The review decision of the PR then reaches `APPROVED`. Without this step, the decision stays at `REVIEW_REQUIRED` with only a dismissed review. The GitHub REST API has no endpoint to convert the state of an existing review. This step is therefore the only way to reach an approving state after a slash-command dismissal.
 
-Only commenters with the `OWNER` or `MEMBER` repository association can trigger this step. This bar is one tier stricter than the `OWNER`, `MEMBER`, or `COLLABORATOR` bar that dismissal uses. It matches the trust level that the learning-loop commands already require for their persistent writes (`false-positive` and `wont-fix`). A `COLLABORATOR` can still dismiss, false-positive, and wont-fix findings normally. Their commands never trigger the auto-approve.
+Only org members who also have write access can trigger this step (the `authorize` job checks both with the API). This bar is stricter than the bar for dismissal, which admits any user with write access. It matches the trust level that the learning-loop commands already require for their persistent writes (`false-positive` and `wont-fix`). A user with write access who is not an org member can still dismiss, false-positive, and wont-fix findings normally. Their commands never trigger the auto-approve. On a repository owned by a user and not by an organization, the membership check always fails, so the auto-approve and the learning-store writes are off.
+
+The bot also refuses the approve step while any earlier High or Critical finding has no clearing verdict (`dismiss`, `false-positive`, `wont-fix` or `fixed`), and the reply names the open findings. This covers a body-level finding that has no thread, a thread that someone resolved without a verdict (for example with **Resolve conversation** in the GitHub UI), and a verdict that the bot could not save. A `fixed` verdict clears a blocker too, and any user with write access can post it, so a non-member's `fixed F4` clears F4 for the next approve check. When the bot cannot read the earlier findings, it refuses too. The thread is still resolved. When the bot could not read every review thread, it also leaves the review as it was, because a thread on the page it could not read may still be open. The job adds an `::error::` annotation on the Checks tab that gives the number of API errors, and the run log has a `::warning::` line for each one. Run the command again. If a review will not dismiss, look in the run log for a failed read of the review threads first. When it read the threads and an earlier finding has no verdict, the bot dismisses no review and submits no APPROVE. Every review stays as it was (GHSA-r6qw-75pj-xmjm). When the last open finding gets its verdict, the bot dismisses every bot review that has no unresolved thread, including a review that an earlier command left open. A verdict on a body-level finding does the same.
+
+The PR author cannot clear a finding on their own PR with `dismiss`, `false-positive`, `wont-fix` or `fixed`, and cannot approve it (GHSA-w78g-2cr2-mhpm, GHSA-r6qw-75pj-xmjm). The bot refuses the command before it changes anything: it does not resolve the thread, dismiss a review, save a verdict or write feedback, and the reply says so. Another user with write access must run the command. If the bot cannot read the PR author, it refuses in the same way and asks you to run the command again. A verdict that cannot be saved is reported in the reply, and the finding can still block approval. This rule applies to GitHub and Bitbucket. GitLab does not compare the commenter with the PR author.
+
+The APPROVE review is pinned to the commit that the bot reviewed: the bot sends the commit of its newest review as `commit_id`. The bot also reads the current head of the pull request before it dismisses anything. If the head differs from the reviewed commit, or the head cannot be read, the bot does not approve and the reply asks for a new review. If the newest review has no full commit ID, the bot skips the approve step.
 
 The check reads the review state again immediately before it dismisses or approves. If a concurrent push adds a finding between the triggering comment and the action of the bot, the approve stops.
 
@@ -228,10 +234,17 @@ For the full architecture and retention policy, see [Learning loop](learning-loo
 
 ## Access control
 
-Only users with the `OWNER`, `MEMBER`, or `COLLABORATOR` association on the repository can trigger commands. GitHub does **not** enforce this automatically. Without a guard, any authenticated user who can comment on a PR could trigger reviews. The way the guard works depends on the trigger event:
+Users with write, maintain or admin access to the repository can trigger commands, organization members included (the `authorize` job checks the collaborator permission API for every commenter). A collaborator with read or triage access cannot (GHSA-w78g-2cr2-mhpm). GitHub does **not** enforce this automatically. Without a guard, any authenticated user who can comment on a PR could trigger reviews. Some commands have a stricter rule:
 
-- **`issue_comment`-triggered jobs** (top-level PR comments) trust the `author_association` field from GitHub directly. A guard on the `if:` condition of the job does this.
-- **`pull_request_review_comment`-triggered jobs** (inline thread replies: dismiss, false-positive, wont-fix, fixed, or feedback on an inline finding) do **not** trust `author_association`. This field is unreliable on this webhook type (issue #732). A confirmed organization member can arrive with an association value that fails the same guard. These jobs instead call a dedicated `authorize` job. That job checks the standing of the commenter live through the GitHub API. It uses `orgs/{org}/members/{actor}` for the OWNER/MEMBER equivalent and `repos/{repo}/collaborators/{actor}/permission` for the COLLABORATOR equivalent. The jobs then use its result as the gate.
+- The auto-approve step needs an org member with write access who is not the PR author. See [Auto-approve on clear](#auto-approve-on-clear).
+- A `rescan` resumes a paused fork PR only when the commenter has write access and is not the PR author. Org membership alone is not enough.
+
+The way the guard works depends on the trigger event:
+
+- **`issue_comment`-triggered jobs** (top-level PR comments) do **not** trust the `author_association` field from GitHub for any role. `MEMBER` says nothing about the repository, and `COLLABORATOR` also covers read and triage roles. Every commenter needs write access from the `authorize` job below.
+- **`pull_request_review_comment`-triggered jobs** (inline thread replies: dismiss, false-positive, wont-fix, fixed, or feedback on an inline finding) do **not** trust `author_association`. This field is unreliable on this webhook type (issue #732). A confirmed organization member can arrive with an association value that fails the same guard. These jobs instead call a dedicated `authorize` job. That job checks the standing of the commenter live through the GitHub API. It uses `repos/{repo}/collaborators/{actor}/permission` for write access (`write`, `maintain` or `admin`), for every commenter, and `orgs/{org}/members/{actor}` for the organization-member check. Approve and the learning-store write need both. A failed lookup denies. The jobs then use its result as the gate.
+
+If you copied `examples/workflows/comment-triggers.yml` into your repository, update your copy. The access check runs in the reusable workflow `slash-commands.yml`. A copy whose `uses:` line pins a release before v2.26.0 keeps the old, wider gate. The comments in older copies also describe the old rule.
 
 ## Feedback via emoji reactions
 

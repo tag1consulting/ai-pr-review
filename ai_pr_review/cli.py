@@ -866,7 +866,11 @@ async def _orchestrate_skip(
         raise RuntimeError("LLM call should not be invoked on skip path")
 
     return await run_review(
-        diff=DiffContext(diff_text=plan.diff_text, head_sha=plan.head_sha or "0000000"),
+        diff=DiffContext(
+            diff_text=plan.diff_text,
+            head_sha=plan.head_sha or "0000000",
+            unreviewed_text_files=plan.unreviewed_text_files,
+        ),
         summary_text="",
         agents=[],
         llm_call=_no_llm,  # type: ignore[arg-type]
@@ -1160,11 +1164,16 @@ def _build_github_provider_or_exit(command_label: str) -> GitHubProvider:
     help="Whether the actor is trusted to trigger the PR-wide auto-approve "
     "escalation (issue #590) when this call clears the last active finding "
     "(defaults to SLASH_APPROVE_ALLOWED env var). The calling workflow "
-    "decides this from author_association -- OWNER/MEMBER only, a tighter "
-    "bar than plain dismiss's OWNER/MEMBER/COLLABORATOR. When false, "
-    "dismissal still happens normally; only the extra approve step is "
-    "skipped. Always forced False for `fixed` regardless of this flag -- a "
-    "fix claim is not a maintainer verdict and must not trigger approval.",
+    "sets this for org members with write access (verified with the API), a "
+    "tighter bar than plain dismiss, which admits any user with write access. "
+    "When false, dismissal still happens normally; only the extra approve step "
+    "is skipped. Always forced False for `fixed` regardless of this flag -- a "
+    "fix claim is not a maintainer verdict and must not trigger approval. "
+    "Even when true, the engine refuses the approve step while an earlier High "
+    "or Critical finding has no verdict, or when it cannot read them, and pins "
+    "the APPROVE to the reviewed commit (GHSA-w78g-2cr2-mhpm, "
+    "GHSA-r6qw-75pj-xmjm). A command from the PR author is refused before "
+    "this step.",
 )
 @click.option(
     "--feedback-write-allowed",
@@ -1173,8 +1182,8 @@ def _build_github_provider_or_exit(command_label: str) -> GitHubProvider:
     type=bool,
     help="Whether the actor is trusted to persist a feedback-store entry "
     "(defaults to SLASH_FEEDBACK_WRITE_ALLOWED env var). Per "
-    "docs/learning-loop.md, learning-store writes require OWNER/MEMBER -- "
-    "tighter than this job's own OWNER/MEMBER/COLLABORATOR admission bar, "
+    "docs/learning-loop.md, learning-store writes require org membership and write access -- "
+    "tighter than this job's own write-access admission bar, "
     "the same relationship --approve-allowed already has to that bar. When "
     "false and --enable-feedback-loop is true, the finding is still "
     "resolved/dismissed normally; only the store write is skipped, with a "
@@ -1284,6 +1293,14 @@ def dismiss(
     # finding and would otherwise make a successful command look identical to
     # a miss only by coincidence of which fields happen to be non-empty.
     click.echo(f"::notice::reaction={'done' if result.acted else 'confused'}", err=True)
+    if result.verdict_refused:
+        # Same "confused" reaction as a miss (the workflow reads only done and
+        # confused), so the run log is where a refusal differs from a miss.
+        click.echo(
+            "::notice::dismiss: refused, the PR author cannot clear a finding "
+            "or the author could not be read. Nothing was changed.",
+            err=True,
+        )
     for error in result.errors:
         logger.warning("dismiss: %s", error)
         click.echo(f"::warning::dismiss: {error}", err=True)
@@ -1362,11 +1379,16 @@ def dismiss(
     help="Whether the actor is trusted to trigger the PR-wide auto-approve "
     "escalation (issue #590) when this call clears the last active finding "
     "(defaults to SLASH_APPROVE_ALLOWED env var). The calling workflow "
-    "decides this from author_association -- OWNER/MEMBER only, a tighter "
-    "bar than plain dismiss's OWNER/MEMBER/COLLABORATOR. When false, "
-    "dismissal still happens normally; only the extra approve step is "
-    "skipped. Always forced False for `fixed` regardless of this flag -- a "
-    "fix claim is not a maintainer verdict and must not trigger approval.",
+    "sets this for org members with write access (verified with the API), a "
+    "tighter bar than plain dismiss, which admits any user with write access. "
+    "When false, dismissal still happens normally; only the extra approve step "
+    "is skipped. Always forced False for `fixed` regardless of this flag -- a "
+    "fix claim is not a maintainer verdict and must not trigger approval. "
+    "Even when true, the engine refuses the approve step while an earlier High "
+    "or Critical finding has no verdict, or when it cannot read them, and pins "
+    "the APPROVE to the reviewed commit (GHSA-w78g-2cr2-mhpm, "
+    "GHSA-r6qw-75pj-xmjm). A command from the PR author is refused before "
+    "this step.",
 )
 @click.option(
     "--enable-feedback-loop",
@@ -1387,10 +1409,10 @@ def dismiss(
     type=bool,
     help="Whether the actor is trusted to persist a feedback-store entry "
     "(defaults to SLASH_FEEDBACK_WRITE_ALLOWED env var). Per "
-    "docs/learning-loop.md, learning-store writes require OWNER/MEMBER, "
+    "docs/learning-loop.md, learning-store writes require org membership and write access, "
     "verified via the API (author_association is unreliable on this event "
-    "type -- see the `authorize` job / issue #732), unlike this command's "
-    "own OWNER/MEMBER/COLLABORATOR admission bar.",
+    "type -- see the `authorize` job / issue #732), tighter than this command's "
+    "own write-access admission bar.",
 )
 @click.option(
     "--approval-ceiling",
@@ -1472,6 +1494,12 @@ def dismiss_inline(
     )
 
     click.echo(f"::notice::reaction={'done' if result.acted else 'confused'}", err=True)
+    if result.verdict_refused:
+        click.echo(
+            "::notice::dismiss-inline: refused, the PR author cannot clear a finding "
+            "or the author could not be read. Nothing was changed.",
+            err=True,
+        )
     for error in result.errors:
         logger.warning("dismiss-inline: %s", error)
         click.echo(f"::warning::dismiss-inline: {error}", err=True)

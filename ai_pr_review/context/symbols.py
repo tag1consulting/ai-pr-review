@@ -15,9 +15,12 @@ Gated by ``AI_CONTEXT_ENRICHMENT=1`` — callers must check the flag.
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
 import shutil
+import stat
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,6 +48,23 @@ _LANG_EXTENSIONS: dict[str, list[str]] = {
     "java": ["java"],
     "cpp": ["cpp", "cc", "cxx", "hpp", "h"],
     "c": ["c", "h"],
+    # Extensions follow `languages.py` `_EXT_MAP`. They return the lookup that
+    # GHSA-54vm-c3rx-j87h removed for languages with no entry.
+    "kotlin": ["kt", "kts"],
+    "swift": ["swift"],
+    "csharp": ["cs"],
+    "scala": ["scala", "sbt"],
+    "terraform": ["tf", "tfvars"],
+    "yaml": ["yaml", "yml"],
+    "sql": ["sql"],
+    "lua": ["lua"],
+    "perl": ["pl", "pm"],
+}
+
+# Languages whose files are found by name, not by extension. A glob without a
+# slash matches the base name, and the fixed excludes still drop hidden paths.
+_LANG_NAME_GLOBS: dict[str, list[str]] = {
+    "dockerfile": ["Dockerfile", "Dockerfile.*", "*.Dockerfile", "*.dockerfile"],
 }
 
 
@@ -120,16 +140,56 @@ def _classify_proximity(
     return "repo"
 
 
-def _read_snippet(file_path: Path, lineno: int, lookup_lines: int) -> str:
+def _unsafe_under_root(file_path: Path, repo_root: Path) -> str | None:
+    """Give the reason to refuse *file_path*, or None when it is safe to read.
+
+    The path must sit under *repo_root* by name. No component may be hidden
+    (this covers ``.git``) and no component may be a symlink. Each component is
+    checked with ``lstat``, so no link is followed.
+    """
+    try:
+        rel = file_path.relative_to(repo_root)
+    except ValueError:
+        return "outside the repository"
+    if not rel.parts or any(p == ".." or p.startswith(".") for p in rel.parts):
+        return "hidden or .git path"
+    current = repo_root
+    for part in rel.parts:
+        current = current / part
+        try:
+            if stat.S_ISLNK(os.lstat(current).st_mode):
+                return "symlink"
+        except OSError:
+            return "missing"
+    return None
+
+
+def _read_snippet(
+    file_path: Path, lineno: int, lookup_lines: int, *, repo_root: Path | None = None
+) -> str:
     """Read ±lookup_lines around lineno from file_path, safe against large files.
 
     Returns "" on OSError (file disappeared between ripgrep and read, permission
     issue, etc.) and logs at debug level.  Callers should treat an empty result
     as "no snippet available" and skip the Definition rather than emit an
     empty code fence into the <symbol-context> block.
+
+    Also returns "" for a symlink or a ``.git`` path. With *repo_root*, every
+    component under it is checked. The open itself never follows a final link.
     """
+    if repo_root is not None:
+        reason = _unsafe_under_root(file_path, repo_root)
+    elif ".git" in file_path.parts or os.path.islink(file_path):
+        reason = "symlink or .git path"
+    else:
+        reason = None
+    if reason is not None:
+        logger.debug("context enrichment: refusing snippet from %s (%s)", file_path, reason)
+        return ""
     try:
-        lines = file_path.read_text(errors="replace").splitlines()
+        fd = os.open(file_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with open(fd, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
     except OSError as exc:
         logger.debug(
             "context enrichment: could not read snippet from %s: %s",
@@ -142,10 +202,52 @@ def _read_snippet(file_path: Path, lineno: int, lookup_lines: int) -> str:
 
 
 def _glob_patterns(language: str) -> list[str]:
-    exts = _LANG_EXTENSIONS.get(language.lower(), [])
-    if not exts:
-        return []
-    return [f"--glob=*.{ext}" for ext in exts]
+    """Include globs for *language*. Empty for a language with no entry.
+
+    An empty result means no search runs, never an unrestricted search.
+    """
+    key = language.lower()
+    globs = [f"--glob=*.{ext}" for ext in _LANG_EXTENSIONS.get(key, [])]
+    globs.extend(f"--glob={name}" for name in _LANG_NAME_GLOBS.get(key, []))
+    return globs
+
+
+# Fixed excludes. They come after the include globs, and in ripgrep a later glob wins,
+# so no ignore file or include glob can bring back a hidden path or the .git directory.
+_EXCLUDE_GLOBS = (
+    "--glob=!.git", "--glob=!.git/**", "--glob=!.*",
+    # Dependency and build output, at any depth. `--no-ignore` removed the
+    # .gitignore skip of these. On 11,100 files a search took 55 ms and wrote
+    # 6.9 MB of JSON, and 3 ms with these excludes (measured 2026-12-05).
+    *(
+        f"--glob=!**/{name}/**"
+        for name in ("node_modules", "vendor", "dist", "build", "target", "__pycache__")
+    ),
+)
+
+
+def _parse_rg_json(stdout: str) -> list[tuple[str, int]]:
+    """Return (path, line) for each match in ripgrep ``--json`` output.
+
+    A path that is not valid UTF-8 comes as ``bytes`` and is skipped.
+    """
+    hits: list[tuple[str, int]] = []
+    for raw in stdout.splitlines():
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "match":
+            continue
+        data = event.get("data")
+        if not isinstance(data, dict):
+            continue
+        path = data.get("path")
+        lineno = data.get("line_number")
+        text = path.get("text") if isinstance(path, dict) else None
+        if isinstance(text, str) and isinstance(lineno, int) and not isinstance(lineno, bool):
+            hits.append((text, lineno))
+    return hits
 
 
 def lookup_definitions(
@@ -177,6 +279,11 @@ def lookup_definitions(
 
     repo_root = repo_root.resolve()
     glob_args = _glob_patterns(language)
+    if not glob_args:
+        logger.debug(
+            "context enrichment: no file glob for language %r, symbol lookup skipped", language
+        )
+        return []
     all_defs: list[Definition] = []
     # Track how many candidate definitions we dropped because _read_snippet
     # could not produce a snippet (file disappeared, permission denied, etc.).
@@ -207,13 +314,21 @@ def lookup_definitions(
         # filtered to genuine identifiers so noise is low.
         pattern = rf"\b{re.escape(ref.name)}\b"
 
+        # --json keeps a file name with a colon from being read as a line number.
+        # --no-ignore stops an ignore file in the PR from changing what is searched.
         cmd = [
             rg,
-            "--line-number",
-            "--no-heading",
+            "--json",
+            "--no-config",
+            "--no-ignore",
+            "--no-ignore-parent",
+            "--no-follow",
             "--max-count=5",  # at most 5 matches per symbol
-            pattern,
             *glob_args,
+            *_EXCLUDE_GLOBS,
+            "-e",
+            pattern,
+            "--",
             str(repo_root),
         ]
 
@@ -248,31 +363,20 @@ def lookup_definitions(
             continue
 
         defs: list[Definition] = []
-        for line in result.stdout.splitlines():
-            # Format: /abs/path/file.py:42:matched line content
-            parts = line.split(":", 2)
-            if len(parts) < 3:
-                continue
-            abs_file, lineno_str, _ = parts
-            try:
-                lineno = int(lineno_str)
-            except ValueError:
-                continue
-
+        for abs_file, lineno in _parse_rg_json(result.stdout):
             abs_path = Path(abs_file)
-            # Security: ensure the file is within repo_root
+            # Security: the file must sit under repo_root by name, with no hidden
+            # or .git component and no symlink on the way, and resolve inside it.
+            if _unsafe_under_root(abs_path, repo_root) is not None:
+                continue
             try:
                 abs_path.resolve().relative_to(repo_root)
             except ValueError:
                 continue
-
-            try:
-                rel_file = str(abs_path.resolve().relative_to(repo_root))
-            except ValueError:
-                continue
+            rel_file = str(abs_path.relative_to(repo_root))
 
             total_candidates += 1
-            snippet = _read_snippet(abs_path, lineno, lookup_lines)
+            snippet = _read_snippet(abs_path, lineno, lookup_lines, repo_root=repo_root)
             if not snippet:
                 # Skip definitions with no readable snippet — emitting an
                 # empty code fence into the <symbol-context> block would

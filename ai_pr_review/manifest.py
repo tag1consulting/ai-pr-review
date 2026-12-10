@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -84,6 +85,38 @@ def escapes_workspace(path: str) -> bool:
     return not (real == real_root or real.startswith(real_root + os.sep))
 
 
+# At most this many per-path warnings for skipped links and .git paths in one call.
+_MAX_SKIP_WARNINGS = 10
+
+
+def link_or_git_reason(path: str) -> str | None:
+    """Give the reason to skip *path*, or None when it is safe to read.
+
+    A path with a ``.git`` component is skipped. A path that is a symlink, or
+    sits under a symlinked directory, is skipped too, even when the link stays
+    inside the workspace (a link can point at ``.git/config``). Each component
+    is checked with ``lstat``, so no link is followed. The workspace is the
+    current directory. A path that does not exist (a deleted file) is kept.
+    """
+    parts = [p for p in path.replace("\\", "/").split("/") if p not in ("", ".")]
+    if ".git" in parts:
+        return ".git path"
+    root = os.path.abspath(os.getcwd())
+    lexical = os.path.abspath(path)
+    if not lexical.startswith(root + os.sep):
+        return None
+    current = root
+    for part in os.path.relpath(lexical, root).split(os.sep):
+        current = os.path.join(current, part)
+        try:
+            mode = os.lstat(current).st_mode
+        except OSError:
+            return None
+        if stat.S_ISLNK(mode):
+            return "symlink"
+    return None
+
+
 @dataclass
 class ChangedFiles:
     """Categorized sets of changed file paths."""
@@ -147,7 +180,16 @@ def build_changed_files(file_list: list[str]) -> ChangedFiles:
     import logging
 
     safe_files: list[str] = []
+    skipped_links = 0
     for f in file_list:
+        reason = link_or_git_reason(f)
+        if reason is not None:
+            skipped_links += 1
+            if skipped_links <= _MAX_SKIP_WARNINGS:
+                logging.getLogger(__name__).warning(
+                    "[ai-pr-review] WARNING: skipping changed-file path (%s): %r", reason, f,
+                )
+            continue
         if _is_option_like(f):
             logging.getLogger(__name__).warning(
                 "[ai-pr-review] WARNING: dropping option-like changed-file path "
@@ -163,6 +205,11 @@ def build_changed_files(file_list: list[str]) -> ChangedFiles:
             )
             continue
         safe_files.append(f)
+    if skipped_links > _MAX_SKIP_WARNINGS:
+        logging.getLogger(__name__).warning(
+            "[ai-pr-review] WARNING: skipped %d more changed-file paths (symlink or .git path)",
+            skipped_links - _MAX_SKIP_WARNINGS,
+        )
 
     cf = ChangedFiles(all_files=safe_files)
 

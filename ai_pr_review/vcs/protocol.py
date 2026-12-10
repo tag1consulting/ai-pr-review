@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Literal, Protocol, runtime_checkable
 
 from ai_pr_review.findings.models import Finding
+from ai_pr_review.vcs._blockers import PriorBlockers, StaleScope
 
 PostEvent = Literal["APPROVE", "COMMENT", "REQUEST_CHANGES"]
 
@@ -21,6 +22,9 @@ class DiffContext:
 
     diff_text: str
     head_sha: str
+    # Changed text files the diff shows with no hunks (GHSA-7qgj-qpm8-2hfc).
+    # The orchestrator never approves when this is not empty.
+    unreviewed_text_files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -208,13 +212,30 @@ class VcsProvider(Protocol):
         """
         ...
 
-    def resolve_stale(self, current_review_id: int | None = None) -> StaleResult:
+    def resolve_stale(
+        self, current_review_id: int | None = None, *, scope: StaleScope | None = None
+    ) -> StaleResult:
         """Resolve/dismiss stale threads or reviews — marker-gated.
 
         current_review_id: the review ID posted by the current run, or None if the
         current run posted no review (e.g. degraded path). When provided and the
         review is a CHANGES_REQUESTED review, it is protected from dismissal. When
         None, all CHANGES_REQUESTED reviews are left intact as a safety guard.
+
+        scope (GHSA-r6qw-75pj-xmjm): what this run re-evaluated. In an
+        incremental scope, only a thread on a line the diff changed is
+        resolved. ``None`` keeps the earlier behavior (every stale thread),
+        so ``orchestrate.py`` always passes a scope.
+        """
+        ...
+
+    def prior_blocking_findings(self) -> PriorBlockers:
+        """Return the earlier High/Critical bot findings still open on the PR.
+
+        GHSA-r6qw-75pj-xmjm. Called before the outcome is decided. Must not
+        raise and must fail closed: when the earlier state cannot be read,
+        return ``PriorBlockers.unknown()`` and log a warning. Never return
+        an empty known result in that case.
         """
         ...
 

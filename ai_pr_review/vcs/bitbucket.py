@@ -43,6 +43,13 @@ from ai_pr_review.findings.models import Finding, Severity
 from ai_pr_review.markdown_sections import strip_walkthrough_section
 from ai_pr_review.vcs._bitbucket_owners import load_verdict_owners
 from ai_pr_review.vcs._bitbucket_verdicts import apply_pending_verdicts
+from ai_pr_review.vcs._blockers import (
+    UNKNOWN_NOTICE,
+    PriorBlockers,
+    StaleScope,
+    collect_prior_blockers,
+    scan_body,
+)
 from ai_pr_review.vcs._body import (
     compute_headline,
     format_body_finding,
@@ -66,6 +73,7 @@ from ai_pr_review.vcs._stale import is_owned_by_us
 from ai_pr_review.vcs._upsert import advance_sha_marker, upsert_comment
 from ai_pr_review.vcs.http import RecordingClient, RetryPolicy, TapeRecorder
 from ai_pr_review.vcs.marker import (
+    BLOCKERS_SENTINEL,
     INLINE_MARKER_HIDDEN,
     SKIP_MARKER_HIDDEN,
     SUMMARY_MARKER_HIDDEN_PREFIX,
@@ -75,6 +83,7 @@ from ai_pr_review.vcs.marker import (
     append_inline_marker,
     append_skip_marker,
     build_acks_marker,
+    build_blockers_marker,
     build_id_map_marker,
     build_summary_marker,
     build_usage_block,
@@ -84,6 +93,7 @@ from ai_pr_review.vcs.marker import (
     extract_summary_sha,
     extract_verdicts,
     has_skip_marker,
+    read_blockers,
 )
 from ai_pr_review.vcs.protocol import (
     DiffContext,
@@ -259,6 +269,8 @@ class BitbucketProvider:
     # once-per-comment for the rest of the run.
     _bot_account_id_cache: str | None = field(default=None, init=False, repr=False)
     _bot_account_id_resolved: bool = field(default=False, init=False, repr=False)
+    _pr_author_cache: str | None = field(default=None, init=False, repr=False)
+    _pr_author_resolved: bool = field(default=False, init=False, repr=False)
     # True once the identity lookup has failed this run. post_findings shows
     # a notice in the comment so the failure is visible on the PR, not only
     # in the CI log.
@@ -402,10 +414,13 @@ class BitbucketProvider:
         forged comment must never be trusted as this bot's own state. The
         accepted cost of failing closed is a possible duplicate summary
         comment on that one run (the same "worst case" #874's narrower
-        version already accepted for the verdicts marker specifically);
-        the alternative (fail open) would silently reopen the exact
-        forgery class this function exists to close, just scoped to
-        whichever run happened to hit the transient lookup failure.
+        version already accepted for the verdicts marker specifically).
+        That new comment hides the older one that holds the blockers
+        marker, so `post_findings` plants `BLOCKERS_SENTINEL` in it when
+        the identity is unresolved and nothing could be carried. The
+        alternative (fail open) would silently reopen the exact forgery
+        class this function exists to close, just scoped to whichever run
+        happened to hit the transient lookup failure.
         """
         bot_account_id = self._bot_account_id()
         if bot_account_id is None:
@@ -419,6 +434,37 @@ class BitbucketProvider:
             )
             and _comment_account_id(item) == bot_account_id
         ]
+
+    def _pr_author_account_id(self) -> str | None:
+        """The account_id of the pull request author, read once per run.
+
+        ``None`` when it cannot be read. The caller then refuses verdict
+        commands, so an unreadable author never lets the author clear a blocker.
+        """
+        if self._pr_author_resolved:
+            return self._pr_author_cache
+        self._pr_author_resolved = True
+        try:
+            resp = self.client.request("GET", self._pull_request_url())
+        except httpx.HTTPError as exc:
+            self._errors.append(f"_pr_author_account_id: {type(exc).__name__}")
+            return None
+        if resp.status_code >= 400:
+            self._errors.append(
+                f"_pr_author_account_id: HTTP {resp.status_code}: {format_http_error_body(resp.text)}"
+            )
+            return None
+        try:
+            author = resp.json().get("author")
+        except (ValueError, AttributeError):
+            self._errors.append("_pr_author_account_id: unexpected response shape")
+            return None
+        account_id = author.get("account_id") if isinstance(author, dict) else None
+        if not isinstance(account_id, str) or not account_id:
+            self._errors.append("_pr_author_account_id: the response has no author account_id")
+            return None
+        self._pr_author_cache = account_id
+        return account_id
 
     def _bot_account_id(self) -> str | None:
         """Resolve and cache the account_id this run's credentials
@@ -752,6 +798,8 @@ class BitbucketProvider:
                         workspace=self.config.workspace,
                         repo_slug=self.config.repo_slug,
                         comments=self._fetch_comments(),
+                        pr_author_account_id=self._pr_author_account_id(),
+                        pr_author_unreadable=self._pr_author_account_id() is None,
                         # apply_pending_verdicts independently re-derives
                         # its own baseline verdicts, acks, AND F<n> ->
                         # fingerprint resolution from this string.
@@ -1215,6 +1263,25 @@ class BitbucketProvider:
                     extract_acks(existing_body) if existing_body else frozenset()
                 )
 
+        # GHSA-r6qw-75pj-xmjm: keep the earlier blockers in a hidden marker with
+        # its own reserve. When this run could not read them, carry the last
+        # known set forward unchanged. The visible notice cannot do this alone:
+        # the unknown notice replaces it, and a body that is too large drops it.
+        if UNKNOWN_NOTICE in usage_warning:
+            blocker_items = _carried_blocker_items(existing_body)
+            if not blocker_items and self._bot_account_id() is None:
+                # No bot identity means `post_summary` could not see the older
+                # summary comment and wrote a new one with no marker. A later
+                # run reads the newest comment as its state, and `resolve_stale`
+                # deletes the older one, so the earlier blockers would be lost
+                # and APPROVE would become possible. The sentinel keeps the
+                # state unknown until a full run re-reads it.
+                blocker_items = (BLOCKERS_SENTINEL,)
+        else:
+            blocker_items = tuple(scan_body(usage_warning))
+        blockers_marker = build_blockers_marker(blocker_items) if blocker_items else ""
+        blockers_marker_reserve = len(blockers_marker.encode("utf-8")) + 2 if blockers_marker else 0
+
         acks_marker = ""
         if acks_marker_ids is not None:
             try:
@@ -1228,7 +1295,8 @@ class BitbucketProvider:
         acks_marker_reserve = acks_marker_bytes + 2 if acks_marker else 0
         if (
             acks_marker
-            and marker_reserve + verdicts_marker_reserve + acks_marker_reserve
+            and marker_reserve + verdicts_marker_reserve + blockers_marker_reserve
+            + acks_marker_reserve
             > _MAX_BITBUCKET_BODY_SIZE - _MIN_BODY_BYTES
         ):
             _log.warning(
@@ -1273,6 +1341,7 @@ class BitbucketProvider:
         usage_block_reserve = usage_block_bytes + 2
         if (
             marker_reserve + verdicts_marker_reserve + acks_marker_reserve
+            + blockers_marker_reserve
             + usage_block_reserve
             > _MAX_BITBUCKET_BODY_SIZE - _MIN_BODY_BYTES
         ):
@@ -1299,6 +1368,7 @@ class BitbucketProvider:
         usage_warning_reserve = usage_warning_bytes + 2 if usage_warning else 0
         if usage_warning and (
             marker_reserve + verdicts_marker_reserve + acks_marker_reserve
+            + blockers_marker_reserve
             + usage_block_reserve + usage_warning_reserve
             > _MAX_BITBUCKET_BODY_SIZE - _MIN_BODY_BYTES
         ):
@@ -1318,6 +1388,7 @@ class BitbucketProvider:
             - marker_reserve
             - verdicts_marker_reserve
             - acks_marker_reserve
+            - blockers_marker_reserve
             - usage_block_reserve
             - usage_warning_reserve,
         )
@@ -1362,6 +1433,8 @@ class BitbucketProvider:
             body += _hidden_marker_separator(body) + verdicts_marker
         if acks_marker:
             body += _hidden_marker_separator(body) + acks_marker
+        if blockers_marker:
+            body += _hidden_marker_separator(body) + blockers_marker
 
         resp = self.client.request(
             "PUT", self._comment_url(keep_id), json_body={"content": {"raw": body}}
@@ -1471,13 +1544,80 @@ class BitbucketProvider:
     # ------------------------------------------------------------------
     # resolve_stale — marker-gated comment cleanup (no separate threads)
     # ------------------------------------------------------------------
-    def resolve_stale(self, current_review_id: int | None = None) -> StaleResult:
+    def prior_blocking_findings(self) -> PriorBlockers:
+        """Earlier High/Critical findings in the bot's summary comment that
+        have no clearing verdict (GHSA-r6qw-75pj-xmjm).
+
+        Bitbucket has no threads. The summary comment lists the last run's
+        findings, and the notice from `render_notice` carries forward the
+        earlier blockers. The comment's own verdicts marker says which ones
+        a maintainer cleared. A verdict command posted since the last run is
+        applied during `post_findings`, so it takes effect on the next run.
+        Fails closed: an unknown bot identity or a read error returns
+        `PriorBlockers.unknown()`.
+        """
+        errors_before = len(self._errors)
+        try:
+            comments = self._list_summary_comments()
+            identity_ok = self._bot_account_id() is not None
+        except Exception as exc:  # noqa: BLE001 -- fail closed on any error
+            _log.warning("bitbucket: could not read earlier findings, APPROVE is blocked: %s", exc)
+            return PriorBlockers.unknown()
+        if not identity_ok or len(self._errors) != errors_before:
+            _log.warning(
+                "bitbucket: could not read earlier findings, APPROVE is blocked: %s",
+                "; ".join(self._errors[errors_before:]) or "bot identity unresolved",
+            )
+            return PriorBlockers.unknown()
+        if not comments:
+            return PriorBlockers()
+        # Normally one comment is left, because `resolve_stale` deletes the older
+        # ones. After a run without the bot identity there are two: the new one
+        # holds only the sentinel and the older one still holds the real blockers.
+        # Every comment here passed the identity filter, so all of them are read.
+        # Blockers and ids come from all of them, and a newer verdict or id wins.
+        # An older comment can only add blockers (this fails closed), and
+        # `resolve_stale` removes it at the end of the run.
+        body_items: list[tuple[int, str]] = []
+        verdicts: dict[str, str] = {}
+        id_map: dict[str, int] = {}
+        for comment in reversed(comments):
+            body = _comment_body(comment)
+            marker_items, marker_corrupt = read_blockers(body)
+            if marker_corrupt:
+                _log.warning("bitbucket: the blockers marker is damaged, APPROVE is blocked")
+                return PriorBlockers.unknown()
+            body_items.extend([*scan_body(body), *marker_items])
+            verdicts.update(extract_verdicts(body))
+            id_map.update(extract_id_map(body))
+        return PriorBlockers(
+            blockers=collect_prior_blockers(
+                body_items=body_items,
+                verdicts=verdicts,
+                id_map=id_map,
+            ),
+            hint=(
+                "Someone other than the pull request author must post "
+                "`/ai-pr-review fixed F<n>` when a finding is fixed, or use "
+                "`dismiss`, `false-positive` or `wont-fix`. The author is refused."
+                if self.config.verdicts
+                else "Verdict commands are off, so a finding clears only when a full review "
+                "covers its file and does not report it again. "
+                "Set `AI_BITBUCKET_VERDICTS=true` for maintainer verdicts."
+            ),
+            clears_on_rereview=not self.config.verdicts,
+        )
+
+    def resolve_stale(
+        self, current_review_id: int | None = None, *, scope: StaleScope | None = None
+    ) -> StaleResult:
         """Bitbucket has no review-thread concept; "stale" cleanup means
         deleting OLD summary-marker comments that aren't the current one
         (already handled by post_summary's duplicate cleanup).
 
         For belt-and-suspenders, we re-list and delete duplicates here too.
-        Marker-gated via SUMMARY_MARKER_PREFIX (kind="summary").
+        Marker-gated via SUMMARY_MARKER_PREFIX (kind="summary"). `scope` is
+        accepted for the protocol and not used: there is no thread to keep.
         """
         comments = self._list_summary_comments()
         if len(comments) <= 1:
@@ -1925,6 +2065,21 @@ def _extract_walkthrough(existing_body: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _carried_blocker_items(body: str) -> tuple[tuple[int, str], ...]:
+    """Earlier blockers to carry when a run cannot read its state (GHSA-r6qw-75pj-xmjm).
+
+    Joins the blockers marker with the notice and bullets that `scan_body` reads,
+    so the first run after an upgrade, which has no marker yet, loses nothing.
+    A damaged marker adds the sentinel: some blockers may be lost, and the
+    sentinel keeps blocking until a full run clears it.
+    """
+    marker_items, corrupt = read_blockers(body)
+    items = {*marker_items, *scan_body(body)}
+    if corrupt:
+        items.add(BLOCKERS_SENTINEL)
+    return tuple(sorted(items))
+
+
 def _post_summary_impl(
     provider: BitbucketProvider, summary_body: str, head_sha: str
 ) -> SummaryResult:
@@ -1934,7 +2089,23 @@ def _post_summary_impl(
         )
 
     marker = build_summary_marker(head_sha, hidden=True)
-    truncated = truncate_body(summary_body, limit=_MAX_BITBUCKET_BODY_SIZE)
+    # Read the earlier state first, so the body can leave room for the blockers marker.
+    existing_list = provider._list_summary_comments()
+    prior_blockers: tuple[tuple[int, str], ...] = ()
+    if existing_list:
+        prior_blockers = _carried_blocker_items(_comment_body(existing_list[0]))
+    blockers_reserve = (
+        len(build_blockers_marker(prior_blockers).encode("utf-8")) + 2 if prior_blockers else 0
+    )
+    # `truncate_body` adds a trailer of about 150 bytes after the cut, so allow 400.
+    overhead = len(marker.encode("utf-8")) + len(_FOOTER.encode("utf-8")) + 400
+    # With no earlier blockers the limit stays as it was before this reserve existed.
+    summary_limit = (
+        max(0, _MAX_BITBUCKET_BODY_SIZE - blockers_reserve - overhead)
+        if prior_blockers
+        else _MAX_BITBUCKET_BODY_SIZE
+    )
+    truncated = truncate_body(summary_body, limit=summary_limit)
     body = f"{marker}\n{truncated}\n\n{_FOOTER}"
 
     # Carry forward the id-map/verdicts/acks hidden markers from whatever
@@ -1956,7 +2127,6 @@ def _post_summary_impl(
     # post_findings (later in the same call chain, same run) to read and
     # re-derive its own authoritative versions from them -- it is never the
     # last word on their contents.
-    existing_list = provider._list_summary_comments()
     if existing_list:
         prior_body = _comment_body(existing_list[0])
         prior_id_map = extract_id_map(prior_body)
@@ -1965,6 +2135,11 @@ def _post_summary_impl(
 
         def _carry(id_map_to_carry: dict[str, int]) -> str:
             carried = ""
+            if prior_blockers:
+                # First, so no size fallback drops the blocker state.
+                carried += _hidden_marker_separator(
+                    body + carried
+                ) + build_blockers_marker(prior_blockers)
             if id_map_to_carry:
                 carried += _hidden_marker_separator(
                     body + carried
@@ -2001,6 +2176,27 @@ def _post_summary_impl(
         if carry_forward:
             if len((body + carry_forward).encode("utf-8")) <= _MAX_BITBUCKET_BODY_SIZE:
                 body += carry_forward
+            elif prior_blockers and len(
+                (body + _hidden_marker_separator(body) + build_blockers_marker(prior_blockers)).encode("utf-8")
+            ) <= _MAX_BITBUCKET_BODY_SIZE:
+                # The blocker state must never be dropped: keep it alone.
+                body += _hidden_marker_separator(body) + build_blockers_marker(prior_blockers)
+                _log.warning(
+                    "bitbucket: carried-forward markers too large, kept only the blockers marker "
+                    "for %s/%s PR #%s",
+                    provider.config.workspace, provider.config.repo_slug, provider.config.pr_id,
+                )
+            elif prior_blockers:
+                # The blocker state must never be dropped. The body left room for
+                # it, so this means the budget is too small. Fail loudly and
+                # leave the earlier comment as it is.
+                _log.error(
+                    "bitbucket: no room for the blockers marker in the summary for %s/%s PR #%s",
+                    provider.config.workspace, provider.config.repo_slug, provider.config.pr_id,
+                )
+                err = "post_summary: no room for the blockers marker, summary not written"
+                provider._errors.append(err)
+                return SummaryResult(comment_id=None, created=False, updated=False, error=err)
             else:
                 # This is an intermediate write, not the final one -- degrade
                 # by omitting the carry-forward rather than failing the PUT

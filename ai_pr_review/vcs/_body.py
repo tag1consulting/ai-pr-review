@@ -566,3 +566,28 @@ def render_skip_findings_section(findings: Sequence[Finding]) -> str:
         return ""
     bullets = [format_body_finding(f) for f in findings]
     return "\n\n### Static analysis findings (LLM review skipped)\n" + join_findings(bullets)
+
+
+_RULE_ID_UNSAFE_RE: Final = re.compile(r"[^A-Za-z0-9._:-]")
+_NOTICE_MAX_IDS: Final[int] = 10
+
+
+def suppression_notice(count: int, rule_ids: Sequence[str]) -> str:
+    """One visible line: how many findings suppression rules hid, and which rules.
+
+    Returns "" when nothing was hidden (GHSA-2p82-w46c-x48v). Each id is listed
+    once, in first-seen order. An id keeps only letters, digits and ``._:-`` and
+    is cut to 60 characters, so a rule id cannot add markup to the review body.
+    """
+    if count <= 0:
+        return ""
+    ids: list[str] = []
+    for raw in rule_ids:
+        safe = _RULE_ID_UNSAFE_RE.sub("", str(raw))[:60] or "unnamed"
+        if safe not in ids:
+            ids.append(safe)
+    listed = ", ".join(f"`{i}`" for i in ids[:_NOTICE_MAX_IDS])
+    if len(ids) > _NOTICE_MAX_IDS:
+        listed += f" and {len(ids) - _NOTICE_MAX_IDS} more"
+    noun = "finding" if count == 1 else "findings"
+    return f"> **{count} {noun} hidden by suppression rules:** {listed or '`unnamed`'}"

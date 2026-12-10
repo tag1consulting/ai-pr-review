@@ -1,86 +1,34 @@
 [
   {
     "id": "self-action-pin-not-supply-chain-risk",
-    "reason": "tag1consulting/ai-pr-review referencing itself (@main, a tag, or a SHA) is not a supply-chain risk \u2014 it IS the action being run. Flagging the tool's own canonical invocation as an unpinned third-party dependency is a false positive.",
+    "reason": "A workflow that runs tag1consulting/ai-pr-review (at @main, a tag, or a SHA) refers to the action that is running the review. That is not a third-party supply-chain risk. Anchored to a workflow file under .github/workflows/ and to a flagged line that is exactly a 'uses: tag1consulting/ai-pr-review...@<ref>' line (GHSA-2p82-w46c-x48v). A finding on any other line, or in any other file, is kept even when its text names the action.",
     "match": {
-      "pattern": "tag1consulting/ai-pr-review"
+      "file": "^\\.github/workflows/[^/]+\\.ya?ml$",
+      "pattern": "tag1consulting/ai-pr-review",
+      "line_text": "^\\s*(-\\s+)?uses:\\s*[\"']?tag1consulting/ai-pr-review(/[A-Za-z0-9._-]+)*@[A-Za-z0-9._/-]+[\"']?\\s*(#.*)?$"
     }
   },
   {
     "id": "ai-review-yml-action-pin-false-positive",
-    "reason": "uses: tag1consulting/ai-pr-review@main in ai-review.yml (this repo's own workflow) or ai-pr-review.yml (the documented consumer filename, e.g. examples/workflows/pr-review.yml) is intentional. Consumers deliberately pin to @main (or a tag/SHA) for this specific action. Flagging it as a supply-chain risk is a false positive \u2014 the action is the reviewed tool itself or is a known trusted dependency. The file pattern was originally 'ai-review.yml' only, which is not a substring of the documented consumer filename 'ai-pr-review.yml' (the 'pr-' breaks it) \u2014 confirmed dead against the real-world case on tag1consulting/timebot#9; broadened to match both.",
+    "reason": "A finding that calls the 'uses: tag1consulting/ai-pr-review@main' step unpinned or a supply-chain risk is a false positive. Consumers pin this action to @main, a tag or a SHA on purpose. Anchored to a workflow file under .github/workflows/ and to a flagged line that is exactly the self-action 'uses:' line (GHSA-2p82-w46c-x48v), so a finding about an unpinned third-party action in the same file is kept.",
     "match": {
-      "file": "ai-pr-review\\.yml|ai-review\\.yml",
-      "pattern": "floating branch|unpinned|supply.chain|pin.*@main|@main.*pin|commit sha|immutable"
+      "file": "^\\.github/workflows/[^/]+\\.ya?ml$",
+      "pattern": "floating branch|unpinned|supply.chain|pin.*@main|@main.*pin|commit sha|immutable",
+      "line_text": "^\\s*(-\\s+)?uses:\\s*[\"']?tag1consulting/ai-pr-review(/[A-Za-z0-9._-]+)*@[A-Za-z0-9._/-]+[\"']?\\s*(#.*)?$"
     }
   },
   {
     "id": "self-action-mutable-tag-semgrep-false-positive",
-    "reason": "semgrep's yaml.github-actions.security.github-actions-mutable-action-tag rule flags 'uses: tag1consulting/ai-pr-review/...@main' in consumer workflows as a supply-chain risk. This is intentional and accepted by policy (issue #491, commit d4f6642): ai-pr-review referencing itself is not a third-party dependency, and the project deliberately keeps @main for dogfooding/canary purposes rather than pinning. The existing self-action-pin-not-supply-chain-risk rule (pattern: tag1consulting/ai-pr-review) can never match this specific finding because run-semgrep/analyzers/native/semgrep.py builds the finding text as \"{check_id}: {message}\" and discards the source line \u2014 the action name is never present in the finding text for a semgrep-sourced finding. This rule matches on the check_id instead, which IS present and is a stable, deterministic semgrep rule ID (not LLM-authored text). Scoped to the ai-pr-review workflow file itself via the file match so this does not suppress the same generic rule for genuine third-party actions elsewhere.",
+    "reason": "semgrep's yaml.github-actions.security.github-actions-mutable-action-tag rule flags 'uses: tag1consulting/ai-pr-review/...@main' in consumer workflows. That is accepted by policy (issue #491). The semgrep finding text is '{check_id}: {message}' and does not quote the source line, so this rule matches the check id and reads the flagged line from the checkout. It applies only when that line is exactly the self-action 'uses:' line in a workflow file under .github/workflows/ (GHSA-2p82-w46c-x48v). The same semgrep rule on any third-party action is kept.",
     "match": {
-      "file": "ai-pr-review\\.yml|ai-review\\.yml",
-      "pattern": "github-actions-mutable-action-tag"
-    }
-  },
-  {
-    "id": "pr-number-issue-number-fallback-not-a-bug",
-    "reason": "code-reviewer sometimes flags the pr-number/issue-number split-input pattern (used to route issue_comment and pull_request_review_comment slash-command events through one reusable workflow) as broken, missing that the workflow falls back to issue-number for issue_comment events. Confirmed false positive on tag1consulting/timebot#9 (see ai-pr-review#601) \u2014 github.event.pull_request genuinely does not exist on issue_comment payloads, and the sibling issue-number input plus fallback expression (commonly written inputs.pr-number || inputs.issue-number) is the correct, intended pattern. A prompt-level guard was also added to prompts/code-reviewer.md as the primary, wording-independent fix; this rule is the deterministic backstop for anything that slips through.",
-    "match": {
-      "pattern": "pr-number.{0,80}(resolve|empty|break).{0,200}issue_comment|issue_comment.{0,200}pr-number.{0,80}(resolve|empty|break)"
-    }
-  },
-  {
-    "id": "shellcheck-heredoc-false-positive-run-shellcheck",
-    "reason": "Shellcheck misparses the heredoc inside the if condition in run-shellcheck.sh and emits SC1072+SC1073 as a pair; bash -n passes cleanly. Suppressing all shellcheck findings on this file.",
-    "match": {
-      "file": "run-shellcheck.sh"
-    }
-  },
-  {
-    "id": "echo-zero-safe-default",
-    "reason": "Intentional: || echo '0' in arithmetic contexts provides a safe default when grep finds no match. Defaulting to 0 lines does not suppress any review output \u2014 it is the conservative path.",
-    "match": {
-      "pattern": "silently default.*0|default.*0.*echo|echo.*0.*safe|safe.*default.*0"
-    }
-  },
-  {
-    "id": "merge-findings-skip-intentional",
-    "reason": "Intentional: merge_findings skipping a corrupt batch with WARNING is by design. Aborting the entire review on one bad batch is worse than losing one agent's findings.",
-    "match": {
-      "pattern": "merge_findings.*skip|silently skip.*batch|skip.*batch.*warning"
-    }
-  },
-  {
-    "id": "shellcheck-empty-array-fallback",
-    "reason": "Intentional: || echo '[]' on shellcheck failure is graceful degradation. Shellcheck is a nice-to-have lint pass; its failure should not block the AI review.",
-    "match": {
-      "pattern": "\\[\\].*shellcheck|shellcheck.*\\[\\]|shellcheck.*fallback|fallback.*shellcheck"
-    }
-  },
-  {
-    "id": "marker-prefix-jq-interpolation",
-    "reason": "MARKER_PREFIX is a hardcoded constant (<!-- ai-pr-review-summary) containing no jq metacharacters. gh api does not support --arg, so shell interpolation into --jq is the only option. The interpolation is safe for this controlled value.",
-    "match": {
-      "pattern": "MARKER_PREFIX.*jq|jq.*MARKER_PREFIX|marker.*interpolat|interpolat.*marker|fragile.*marker|marker.*fragile"
-    }
-  },
-  {
-    "id": "review-id-jq-interpolation-integer-safe",
-    "reason": "review_id always originates from gh api JSON output as an integer. Shell-interpolating an integer into a jq filter is safe; no string quoting or metacharacter risk applies to integer values.",
-    "match": {
-      "pattern": "review_id.*interpolat|interpolat.*review_id|review_id.*jq.*express|jq.*review_id.*shell"
-    }
-  },
-  {
-    "id": "get-last-sha-api-failure-fallback-intentional",
-    "reason": "Intentional: get_last_reviewed_sha emits a WARNING on API failure and returns empty, triggering a full PR diff. This is the safe fallback \u2014 a full re-review is correct behavior when the last SHA is unknown, and the WARNING distinguishes it from a genuine first run.",
-    "match": {
-      "pattern": "get_last_reviewed_sha.*indistinguishable|indistinguishable.*first.run|api.failure.*full.re-review|transient.*api.*full"
+      "file": "^\\.github/workflows/[^/]+\\.ya?ml$",
+      "pattern": "github-actions-mutable-action-tag",
+      "line_text": "^\\s*(-\\s+)?uses:\\s*[\"']?tag1consulting/ai-pr-review(/[A-Za-z0-9._-]+)*@[A-Za-z0-9._/-]+[\"']?\\s*(#.*)?$"
     }
   },
   {
     "id": "version-post-knowledge-cutoff-github-actions",
-    "reason": "LLMs flag GitHub Action versions released after their training cutoff as 'nonexistent' or claim an older major version is 'latest'. Scoped to findings that reference an actions/ path. The verify field causes review.sh to confirm the tag/release exists via GitHub API before accepting the suppression \u2014 if the version genuinely does not exist (404), the finding is kept.",
+    "reason": "LLMs flag GitHub Action versions released after their training cutoff as 'nonexistent' or claim an older major version is 'latest'. Scoped to findings that reference an actions/ path. The verify field causes review.sh to confirm the tag/release exists via GitHub API before accepting the suppression — if the version genuinely does not exist (404), the finding is kept.",
     "verify": "github-releases",
     "match": {
       "pattern": "(does not exist( as (a |an )?(released |valid |published )?(version|release|tag))?|is not a (released|valid|published) version|no such (release|version|tag) exists|(latest|current) (published |stable |major )*(version|release) is v[0-9]+|unreleased version|references? a non-existent (tag|version|release)|may not be a (published|valid|released) (release|version|tag)|might not (exist|be published|be a valid)|not (yet )?published|could not (be verified|exist)).{0,300}actions/|actions/.{0,300}(does not exist( as (a |an )?(released |valid |published )?(version|release|tag))?|is not a (released|valid|published) version|no such (release|version|tag) exists|(latest|current) (published |stable |major )*(version|release) is v[0-9]+|unreleased version|references? a non-existent (tag|version|release)|may not be a (published|valid|released) (release|version|tag)|might not (exist|be published|be a valid)|not (yet )?published|could not (be verified|exist))"
@@ -119,32 +67,11 @@
     }
   },
   {
-    "id": "upload-download-artifact-version-mismatch-false-positive",
-    "reason": "actions/upload-artifact and actions/download-artifact have intentionally offset major version numbers \u2014 they are separate packages released independently. upload-artifact@v7 is fully compatible with download-artifact@v8; the download-artifact@v8 README explicitly uses upload-artifact@v7 in its examples. Flagging mismatched major versions as an incompatibility is a false positive for this specific action pair.",
-    "match": {
-      "pattern": "upload-artifact.{0,200}download-artifact|download-artifact.{0,200}upload-artifact"
-    }
-  },
-  {
-    "id": "semgrep-ifs-tampering-subshell-scoped",
-    "reason": "semgrep's bash.lang.security.ifs-tampering rule flags any IFS= assignment, but all IFS= uses in this repo are either (a) loop-local 'while IFS= read -r ...' — the standard bash idiom for preserving whitespace in read — or (b) subshell-scoped inside $(IFS=X; echo \"${arr[*]}\") — the standard idiom for joining a bash array with a delimiter. Neither tampers with the global IFS. The rule does not recognize subshell/loop scoping, so this is a false positive.",
-    "match": {
-      "pattern": "ifs-tampering|IFS affects how splitting takes place"
-    }
-  },
-  {
     "id": "version-post-knowledge-cutoff-docker-hub",
     "reason": "LLMs flag Docker Hub image tags released after their training cutoff as 'nonexistent'. Scoped to findings with image:tag patterns. The verify field causes review.sh to confirm existence on hub.docker.com before suppressing. Private registries (GHCR, GCR, ECR) are excluded as they require auth.",
     "verify": "docker-hub",
     "match": {
       "pattern": "(does not exist|unreleased|not (a |an )?(valid |published |released )?version|no such (tag|version|image)).{0,200}([a-zA-Z0-9._-]+/)?[a-zA-Z0-9._-]+:[0-9]|([a-zA-Z0-9._-]+/)?[a-zA-Z0-9._-]+:[0-9].{0,200}(does not exist|unreleased|not (a |an )?(valid |published |released )?version|no such (tag|version|image))"
-    }
-  },
-  {
-    "id": "trufflehog-unverified-test-file",
-    "reason": "Unverified secret detections in test/fixture/example files are almost always intentional mock data (fake tokens, placeholder credentials). The run-trufflehog.sh script already demotes these to Low/confidence-40 and tags them '[test file — likely mock data]', but this rule provides explicit suppression as a safety net. Verified secrets in test files are NOT suppressed — a real leaked credential is critical regardless of location.",
-    "match": {
-      "pattern": "\\(unverified\\).{0,50}\\[test file"
     }
   }
 ]

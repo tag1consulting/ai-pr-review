@@ -33,6 +33,9 @@ def _make_provider(
     rec = _Recorder()
 
     def _wrap(request: httpx.Request) -> httpx.Response:
+        # The command is refused for the PR author, so the provider reads the author first.
+        if request.method == "GET" and request.url.path == "/repos/o/r/pulls/1":
+            return httpx.Response(200, json={"user": {"login": "pr-author"}, "head": {"sha": "a" * 40}})
         body = None
         if request.content:
             try:
@@ -126,6 +129,8 @@ def test_resolves_thread_and_dismisses_review_when_review_id_given(monkeypatch) 
         if req.method == "PUT" and "/dismissals" in url:
             dismissed.append(url)
             return httpx.Response(200, json={})
+        if req.method == "GET" and url.split("?")[0].endswith("/reviews"):
+            return httpx.Response(200, json=[])  # no earlier blockers (GHSA-r6qw)
         return httpx.Response(404)
 
     provider, _ = _make_provider(handler)
@@ -165,6 +170,8 @@ def test_dismiss_put_failure_surfaces_as_warning_not_silent(monkeypatch) -> None
             return httpx.Response(200, json=_threads_response(nodes))
         if req.method == "PUT" and "/dismissals" in url:
             return httpx.Response(422, json={"message": "Review is not in a dismissable state"})
+        if req.method == "GET" and url.split("?")[0].endswith("/reviews"):
+            return httpx.Response(200, json=[])  # no earlier blockers (GHSA-r6qw)
         return httpx.Response(404)
 
     provider, _ = _make_provider(handler)
@@ -320,6 +327,8 @@ def test_missing_review_id_falls_back_to_thread_review_and_still_resolves(monkey
         if req.method == "PUT" and "/dismissals" in url:
             dismissed.append(url)
             return httpx.Response(200, json={})
+        if req.method == "GET" and url.split("?")[0].endswith("/reviews"):
+            return httpx.Response(200, json=[])  # no earlier blockers (GHSA-r6qw)
         return httpx.Response(404)
 
     provider, _ = _make_provider(handler)
@@ -481,6 +490,8 @@ def test_false_positive_command_dismisses_review_same_as_dismiss(monkeypatch) ->
         if req.method == "PUT" and "/dismissals" in url:
             dismissed.append(url)
             return httpx.Response(200, json={})
+        if req.method == "GET" and url.split("?")[0].endswith("/reviews"):
+            return httpx.Response(200, json=[])  # no earlier blockers (GHSA-r6qw)
         return httpx.Response(404)
 
     provider, _ = _make_provider(handler)
@@ -514,6 +525,8 @@ def test_wont_fix_command_dismisses_review_same_as_dismiss(monkeypatch) -> None:
         if req.method == "PUT" and "/dismissals" in url:
             dismissed.append(url)
             return httpx.Response(200, json={})
+        if req.method == "GET" and url.split("?")[0].endswith("/reviews"):
+            return httpx.Response(200, json=[])  # no earlier blockers (GHSA-r6qw)
         return httpx.Response(404)
 
     provider, _ = _make_provider(handler)
@@ -534,7 +547,7 @@ def test_wont_fix_command_dismisses_review_same_as_dismiss(monkeypatch) -> None:
 
 def test_approve_allowed_flag_triggers_pr_approval(monkeypatch) -> None:
     """End-to-end CLI proof that `--approve-allowed true` (as the workflow
-    would pass via SLASH_APPROVE_ALLOWED for an OWNER/MEMBER actor) reaches
+    would pass via SLASH_APPROVE_ALLOWED for an org member with write access) reaches
     the PR-wide approve path and the CLI reports it in the reply and the
     reaction marker."""
     our_body = f"[High] leak\n{INLINE_MARKER}"
@@ -547,8 +560,12 @@ def test_approve_allowed_flag_triggers_pr_approval(monkeypatch) -> None:
             return httpx.Response(200, json={"id": 41, "state": "CHANGES_REQUESTED"})
         if req.method == "GET" and "/reviews" in url:
             return httpx.Response(
-                200, json=[{"id": 41, "state": "CHANGES_REQUESTED", "user": {"login": "github-actions[bot]"}}]
+                200, json=[{"id": 41, "state": "CHANGES_REQUESTED", "user": {"login": "github-actions[bot]"},
+                            "body": "review", "commit_id": "a" * 40}]
             )
+        if req.method == "GET" and req.url.path.endswith("/pulls/1"):
+            # GHSA-w78g-2cr2-mhpm: the approve step reads the PR author first.
+            return httpx.Response(200, json={"user": {"login": "pr-author"}, "head": {"sha": "a" * 40}})
         if req.method == "POST" and url.endswith("/graphql"):
             body = _json.loads(req.content)
             q = body.get("query", "")
@@ -688,8 +705,12 @@ def test_approval_ceiling_approve_still_allows_approval(monkeypatch) -> None:
             return httpx.Response(200, json={"id": 41, "state": "CHANGES_REQUESTED"})
         if req.method == "GET" and "/reviews" in url:
             return httpx.Response(
-                200, json=[{"id": 41, "state": "CHANGES_REQUESTED", "user": {"login": "github-actions[bot]"}}]
+                200, json=[{"id": 41, "state": "CHANGES_REQUESTED", "user": {"login": "github-actions[bot]"},
+                            "body": "review", "commit_id": "a" * 40}]
             )
+        if req.method == "GET" and req.url.path.endswith("/pulls/1"):
+            # GHSA-w78g-2cr2-mhpm: the approve step reads the PR author first.
+            return httpx.Response(200, json={"user": {"login": "pr-author"}, "head": {"sha": "a" * 40}})
         if req.method == "POST" and url.endswith("/graphql"):
             body = _json.loads(req.content)
             q = body.get("query", "")
@@ -729,7 +750,7 @@ def test_fixed_never_approves_even_with_approve_allowed_true(monkeypatch) -> Non
     """Regression guard for the central design decision behind `fixed`: it
     must never trigger the PR-wide auto-approve escalation, even when the
     calling workflow passes --approve-allowed true (as it would for an
-    OWNER/MEMBER actor on dismiss/false-positive/wont-fix). A `fixed` claim
+    org member with write access on dismiss/false-positive/wont-fix). A `fixed` claim
     is not a maintainer verdict on the finding -- approval should come from
     the next review cycle re-running against the new commit, not from this
     command. This is the same fixture as
@@ -1151,7 +1172,7 @@ def test_feedback_write_allowed_false_blocks_store_write(monkeypatch) -> None:
 
     assert result.exit_code == 0, result.output
     assert "resolved the thread" in result.stdout
-    assert "OWNER or MEMBER" in result.stdout
+    assert "organization membership and write access" in result.stdout
 
 
 def test_fixed_inline_never_writes_feedback_store(monkeypatch) -> None:
@@ -1238,7 +1259,7 @@ def test_feedback_loop_disabled_takes_precedence_over_write_allowed(monkeypatch)
     assert result.exit_code == 0, result.output
     assert "resolved the thread" in result.stdout
     assert "feedback loop disabled" in result.stdout
-    assert "OWNER or MEMBER" not in result.stdout
+    assert "organization membership and write access" not in result.stdout
 
 
 def test_feedback_store_failure_reported_honestly_with_no_stable_id(monkeypatch) -> None:
@@ -1346,3 +1367,29 @@ def test_dedup_key_finding_id_from_body_prevents_cross_finding_collision(monkeyp
     assert len(appended) == 2
     assert appended[0].extras.get("finding_id") == 7
     assert appended[1].extras.get("finding_id") == 8
+
+
+def test_a_refused_pr_author_inline_command_gets_a_notice_on_stderr(monkeypatch) -> None:
+    our_body = f"[High] leak\n{INLINE_MARKER}"
+    nodes = [_inline_thread("T1", resolved=False, body=our_body, comment_db_id=55, review_db_id=41)]
+    writes: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "POST" and str(req.url).endswith("/graphql"):
+            if "resolveReviewThread" in _json.loads(req.content).get("query", ""):
+                writes.append("resolve")
+            return httpx.Response(200, json=_threads_response(nodes))
+        writes.append(f"{req.method} {req.url}")
+        return httpx.Response(200, json={})
+
+    provider, _ = _make_provider(handler)
+    monkeypatch.setattr(vcs_module, "provider_from_env", lambda: provider)
+
+    args = _base_args(55, review_id=41)
+    args[args.index("alice")] = "pr-author"
+    result = CliRunner().invoke(cli, args)
+
+    assert "::notice::reaction=confused" in result.stderr
+    assert "::notice::dismiss-inline: refused" in result.stderr
+    assert "::notice::dismiss-inline: refused" not in result.stdout
+    assert writes == []

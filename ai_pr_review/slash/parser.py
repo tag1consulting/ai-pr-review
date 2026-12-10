@@ -35,9 +35,9 @@ bodies (e.g. ``**[F1]**``) — see ``_FID_RE``.
 and parses each one independently, for callers that need to act on more than
 one command posted in a single comment (issue #733).
 
-The ``author_association`` guard (OWNER/MEMBER/COLLABORATOR) is enforced at
-the GitHub Actions workflow level before this parser is called; the parser
-trusts the caller's pre-filtering.
+The access check (write, maintain or admin permission through the collaborator
+permission API) is enforced at the GitHub Actions workflow level before this
+parser is called. The parser trusts the caller's pre-filtering.
 """
 
 from __future__ import annotations

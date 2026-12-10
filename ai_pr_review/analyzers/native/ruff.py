@@ -18,10 +18,11 @@ import shutil
 # that _cli_runner.py calls -- removing the import would only break the
 # test's attribute lookup, not the patch's effect.
 import subprocess  # noqa: F401
+import tomllib
 from pathlib import Path
 from typing import Any
 
-from ai_pr_review.analyzers._env import fork_isolated
+from ai_pr_review.analyzers.native import _base_config
 from ai_pr_review.analyzers.native._cli_runner import run_cli_json_analyzer
 from ai_pr_review.analyzers.native._paths import strip_workspace_prefix
 from ai_pr_review.findings.models import Finding
@@ -34,6 +35,46 @@ _SOURCE = "ruff"
 _TIMEOUT_SECS = 120
 
 
+# ruff's own lookup order for a config file in one directory.
+_RUFF_CONFIG_NAMES = (".ruff.toml", "ruff.toml", "pyproject.toml")
+
+
+def _config_args() -> list[str]:
+    """Return the ruff config arguments. A config never comes from the pull request tree.
+
+    ruff gets the root config from the base ref, copied outside the workspace and
+    passed with `--config` (GHSA-8f3w-g3p7-w3vj). ruff then reads no other config
+    file and resolves the config's relative paths from the working directory, the
+    workspace root. With no usable base-ref config, ruff runs `--isolated` with its
+    defaults. A config with `extend` is not used, because it names another file.
+    Config files in subdirectories are not used.
+    """
+    for name in _RUFF_CONFIG_NAMES:
+        text = _base_config.read_base_file(name)
+        if text is None:
+            continue
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as exc:
+            logger.warning("[ai-pr-review] WARNING: ruff: %s on the base ref is not valid TOML (%s); using ruff defaults.", name, exc)
+            return ["--isolated"]
+        table: object = data
+        if name == "pyproject.toml":
+            tool = data.get("tool")
+            table = tool.get("ruff") if isinstance(tool, dict) else None
+            if not isinstance(table, dict):
+                continue  # ruff skips a pyproject.toml with no [tool.ruff] table
+        if isinstance(table, dict) and "extend" in table:
+            logger.warning("[ai-pr-review] WARNING: ruff: %s on the base ref uses extend; using ruff defaults.", name)
+            return ["--isolated"]
+        try:
+            return ["--config", str(_base_config.materialize("ruff", name, text))]
+        except OSError as exc:
+            logger.warning("[ai-pr-review] WARNING: could not write the base-ref ruff config: %s; using ruff defaults.", exc)
+            return ["--isolated"]
+    return ["--isolated"]
+
+
 def _run_ruff(changed_files: ChangedFiles, diff_file: Path) -> list[Finding]:
     """Run ruff on changed Python files and return Finding instances."""
     py_files = [f for f in changed_files.python if Path(f).is_file()]
@@ -44,11 +85,9 @@ def _run_ruff(changed_files: ChangedFiles, diff_file: Path) -> list[Finding]:
         logger.warning("[ai-pr-review] WARNING: ruff not found; skipping.")
         return []
 
-    # A fork run ignores pyproject.toml, ruff.toml and any parent config from the pull request.
-    isolate = ["--isolated"] if fork_isolated() else []
     return run_cli_json_analyzer(
         tool="ruff",
-        command=["ruff", "check", *isolate, "--output-format=json", "--no-cache", "--exit-zero", "--", *py_files],
+        command=["ruff", "check", *_config_args(), "--output-format=json", "--no-cache", "--exit-zero", "--", *py_files],
         timeout_secs=_TIMEOUT_SECS,
         extract_items=_ruff_items,
         build_finding=_ruff_finding,

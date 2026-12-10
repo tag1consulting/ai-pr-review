@@ -118,12 +118,15 @@ def _build_handler(
     permissions: dict[str, str],
     replies: list[dict] | None = None,
     put_bodies: list[str] | None = None,
+    pr_author: str = "author-acct",
 ) -> Callable[[httpx.Request], httpx.Response]:
     def handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
         method = req.method
         if method == "GET" and req.url.path.rstrip("/").endswith("/user"):
             return httpx.Response(200, json={"account_id": _BOT_ACCOUNT_ID})
+        if method == "GET" and req.url.path.rstrip("/").endswith("/pullrequests/7"):
+            return httpx.Response(200, json={"author": {"account_id": pr_author}})
         if method == "GET" and "/permissions/repositories/" in url:
             q = req.url.params.get("q") or ""
             match = re.search(r'account_id="([^"]+)"', q)
@@ -1185,3 +1188,50 @@ def test_post_findings_persists_feedback_entry_end_to_end() -> None:
     entry = json.loads(files[".ai-pr-review/learnings.jsonl"].strip())
     assert entry["command"] == "false-positive"
     assert entry["source_comment_id"] == 200
+
+
+def test_pr_author_cannot_clear_a_finding_on_their_own_pull_request() -> None:
+    """GHSA-r6qw: the author is refused before any role lookup, so write access does not help."""
+    existing = _summary_comment(100, _summary_body())
+    cmd = _command_comment(200, "/ai-pr-review false-positive F1 not exploitable", account_id="acct-1")
+    replies: list[dict] = []
+    put_bodies: list[str] = []
+    handler = _build_handler(
+        comments=[existing, cmd], permissions={"acct-1": "admin"}, replies=replies,
+        put_bodies=put_bodies, pr_author="acct-1",
+    )
+    result = _make_provider(handler).post_findings(
+        [_FINDING], DiffContext(diff_text=_DIFF, head_sha=_HEAD), event="COMMENT"
+    )
+    assert result.ok, result.error
+    assert result.suppressed == 0
+    assert len(replies) == 1
+    assert "author cannot clear a finding" in replies[0]["content"]["raw"]
+    assert _FP not in extract_verdicts(put_bodies[-1])
+
+
+def test_an_unreadable_pr_author_refuses_the_verdict_and_keeps_the_comment_unacked() -> None:
+    existing = _summary_comment(100, _summary_body())
+    cmd = _command_comment(200, "/ai-pr-review false-positive F1 not exploitable")
+    replies: list[dict] = []
+    put_bodies: list[str] = []
+    base = _build_handler(
+        comments=[existing, cmd], permissions={"acct-1": "write"}, replies=replies,
+        put_bodies=put_bodies,
+    )
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET" and req.url.path.rstrip("/").endswith("/pullrequests/7"):
+            return httpx.Response(500, text="boom")
+        return base(req)
+
+    result = _make_provider(handler).post_findings(
+        [_FINDING], DiffContext(diff_text=_DIFF, head_sha=_HEAD), event="COMMENT"
+    )
+    assert result.suppressed == 0
+    assert len(replies) == 1
+    assert "could not read the pull request author" in replies[0]["content"]["raw"]
+    assert _FP not in extract_verdicts(put_bodies[-1])
+    from ai_pr_review.vcs.marker import extract_acks
+
+    assert 200 not in extract_acks(put_bodies[-1])

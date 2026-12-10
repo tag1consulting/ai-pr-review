@@ -4,11 +4,12 @@ Ports lib/findings.sh apply_suppressions with:
 - Bounded httpx timeouts (connect=5s, read=10s) — closes #187
 - Max 1 retry on transient registry failure
 - Unavailable registry → finding kept with WARNING logged
-- Local suppressions from {workspace}/.ai-pr-review/suppressions.json,
-  falling back to {workspace}/.github/ai-pr-review/suppressions.json when
-  the neutral path is absent (issue #839 follow-up). The two are never
-  merged, first match wins. See ai_pr_review.policy's module docstring
-  for why the neutral path exists
+- Local suppressions from .ai-pr-review/suppressions.json, falling back to
+  .github/ai-pr-review/suppressions.json when the neutral path is absent
+  (issue #839 follow-up). The two are never merged, first match wins. The
+  file is read by the policy.yml rule: from the PR base ref by default, from
+  the checkout only with AI_POLICY_SOURCE=workspace (GHSA-2p82-w46c-x48v).
+  See ai_pr_review.policy.trusted_config_source
 """
 
 from __future__ import annotations
@@ -45,6 +46,9 @@ class SuppressionRule:
     match_line_start: int = 0    # #437: line-range lower bound (0 = unbounded)
     match_line_end: int = 0      # #437: line-range upper bound (0 = unbounded)
     match_code: str = ""         # #318: suppress finding whose finding text starts with this code
+    # GHSA-2p82-w46c-x48v: regex that the text of the flagged line (finding.line in
+    # finding.file, read from the checkout under _workspace) must match.
+    match_line_text: str = ""
     verify: str = ""
     # Pre-compiled patterns for match_file / match_pattern.  Populated by
     # _parse_rule so _rule_matches never calls re.compile() in a hot loop.
@@ -52,6 +56,8 @@ class SuppressionRule:
     # path: empty string means no constraint, skip compilation entirely).
     _match_file_re: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
     _match_pattern_re: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+    _match_line_text_re: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+    _workspace: str = field(default=".", repr=False, compare=False)
 
 
 def load_rules(
@@ -59,18 +65,21 @@ def load_rules(
     workspace: str = "",
     *,
     base_ref: str = "",
-    local_source: str = "workspace",
+    local_source: str = "base-ref",
 ) -> list[SuppressionRule]:
     """Load global + optional local suppression rules.
 
-    ``local_source`` is ``"workspace"`` (the checked-out tree, the default) or ``"base-ref"``
-    (``git show origin/{base_ref}:{path}``, so a pull request cannot change the rules). A fork run
-    uses ``"base-ref"``. With no *base_ref* that source yields no local rules. A rule that fails to
-    parse (a bad regex or a wrong shape) is dropped alone and the others stay.
+    ``local_source`` comes from ``ai_pr_review.policy.trusted_config_source``. It is
+    ``"base-ref"`` (``git show origin/{base_ref}:{path}``, the default, so a pull request
+    cannot change the rules) or ``"workspace"`` (the checked-out tree, only when the operator
+    sets ``AI_POLICY_SOURCE=workspace``). With no *base_ref* the base-ref source yields no
+    local rules. The workspace source needs a *workspace*. A rule that fails to parse (a bad
+    regex or a wrong shape) is dropped alone and the others stay.
     """
+    from ai_pr_review.policy import read_trusted_repo_file
+
     global_path = Path(script_dir) / "config" / "suppressions.json"
-    use_base = local_source == "base-ref"
-    local_path = _find_local_suppressions_path(workspace) if workspace and not use_base else None
+    source = "workspace" if local_source == "workspace" else "base-ref"
 
     rules_data: list[dict[str, Any]] = []
     if global_path.is_file():
@@ -79,24 +88,28 @@ def load_rules(
         except (json.JSONDecodeError, OSError) as exc:
             print(f"WARNING: Could not load suppressions.json: {exc}", file=sys.stderr)
 
-    if use_base:
-        rules_data.extend(_base_ref_local_rules(workspace or ".", base_ref))
-    elif local_path is not None:
-        rel_path = local_path.relative_to(workspace) if workspace else local_path
-        try:
-            local_data = json.loads(local_path.read_text())
-            rules_data.extend(_accept_local_rules(local_data, str(rel_path)))
-            if isinstance(local_data, list):
-                print(f"Loaded local suppressions from {rel_path}", file=sys.stderr)
-        except (json.JSONDecodeError, OSError) as exc:
-            print(f"WARNING: Could not load local suppressions: {exc}", file=sys.stderr)
+    if source == "base-ref" or workspace:
+        text, rel_path = read_trusted_repo_file(
+            ["/".join(parts) for parts in _LOCAL_SUPPRESSIONS_CANDIDATES],
+            workspace=workspace or ".", base_ref=base_ref, source=source,
+        )
+        if text is not None:
+            where = f"{rel_path} (the base ref)" if source == "base-ref" else str(rel_path)
+            try:
+                local_data = json.loads(text)
+            except json.JSONDecodeError as exc:
+                print(f"WARNING: Could not load local suppressions from {where}: {exc}", file=sys.stderr)
+            else:
+                rules_data.extend(_accept_local_rules(local_data, where))
+                if isinstance(local_data, list):
+                    print(f"Loaded local suppressions from {where}", file=sys.stderr)
 
     parsed: list[SuppressionRule] = []
     for raw in rules_data:
         if not isinstance(raw, dict):
             continue
         try:
-            parsed.append(_parse_rule(raw))
+            parsed.append(_parse_rule(raw, workspace=workspace or "."))
         except (re.error, TypeError, AttributeError, ValueError) as exc:
             rule_id = str(raw.get("id", ""))[:60]
             print(
@@ -110,77 +123,102 @@ def load_rules(
 def _accept_local_rules(local_data: Any, rel_path: str) -> list[dict[str, Any]]:
     """The local rules that narrow what they match.
 
-    The local file is pull-request content on a contributor PR. A rule with an empty (or no)
-    ``match`` object matches every finding, a catch-all that would silence the whole review. Such
-    rules stay valid only in the trusted global config shipped with the action.
+    A local rule that matches every finding is a catch-all that would silence the whole
+    review. ``_has_match_constraint`` defines what counts. Each dropped rule gets one
+    WARNING that names its id. Catch-all rules stay valid only in the trusted global
+    config shipped with the action.
     """
     if not isinstance(local_data, list):
         return []
-    accepted = [r for r in local_data if isinstance(r, dict) and _has_match_constraint(r)]
-    dropped = len(local_data) - len(accepted)
-    if dropped:
+    accepted: list[dict[str, Any]] = []
+    for raw in local_data:
+        if not isinstance(raw, dict):
+            continue
+        if _has_match_constraint(raw):
+            accepted.append(raw)
+            continue
         print(
-            f"WARNING: dropped {dropped} local suppression rule(s) with no match "
-            f"constraint (catch-all rules are not allowed in {rel_path}).",
+            f"WARNING: dropped local suppression rule {str(raw.get('id', ''))[:60]!r} from "
+            f"{rel_path}: its match would hide almost every finding (catch-all rules are not "
+            "allowed in a local file).",
             file=sys.stderr,
         )
     return accepted
 
 
-def _base_ref_local_rules(workspace: str, base_ref: str) -> list[dict[str, Any]]:
-    """Local rules read from ``origin/{base_ref}``. First candidate path that exists wins."""
-    from ai_pr_review.policy import read_repo_file
+# Probe strings for the catch-all check in _has_match_constraint. They look like real
+# finding file paths and finding texts. A narrow rule matches few or none of them.
+_PROBE_FILES: tuple[str, ...] = (
+    "src/app.py", "README.md", "Dockerfile", ".github/workflows/ci.yml", "lib/auth/session.go",
+    "web/index.html", "k.txt", "config/settings.json", "tests/test_api.py", "docs/guide/install.md",
+)
+_PROBE_TEXTS: tuple[str, ...] = (
+    "Remote code execution via os.system with user input",
+    "AWS key committed to the repository",
+    "SQL injection: query built with string concatenation",
+    "Unpinned third-party action in workflow",
+    "Missing error handling when the HTTP request fails",
+    "Possible null dereference of user object",
+    "Hardcoded password in configuration file",
+    "Function is too long and hard to read",
+    "CKV_AWS_20: S3 bucket allows public read access",
+    "semgrep: python.lang.security.audit.eval-detected",
+)
 
-    for parts in _LOCAL_SUPPRESSIONS_CANDIDATES:
-        text = read_repo_file("/".join(parts), workspace=workspace, base_ref=base_ref)
-        if text is None:
-            continue
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError as exc:
-            print(f"WARNING: Could not load local suppressions from the base ref: {exc}", file=sys.stderr)
-            return []
-        print("Loaded local suppressions from the base ref", file=sys.stderr)
-        return _accept_local_rules(data, "the base ref")
-    return []
 
+def _is_broad_regex(value: object, probes: tuple[str, ...]) -> bool:
+    """True if *value* is blank or matches more than half of *probes*.
 
-def _find_local_suppressions_path(workspace: str) -> Path | None:
-    """Return the first existing local suppressions.json, or None.
-
-    Tries ``_LOCAL_SUPPRESSIONS_CANDIDATES`` in order (neutral path first,
-    legacy ``.github/ai-pr-review/`` fallback second). The two are never
-    merged. Logs one INFO line only when the fallback candidate is the one
-    that exists, matching ai_pr_review.policy's equivalent nudge-to-migrate
-    behavior.
+    A regex that does not compile is not broad here. ``_parse_rule`` drops that rule later.
     """
-    for i, parts in enumerate(_LOCAL_SUPPRESSIONS_CANDIDATES):
-        candidate = Path(workspace, *parts)
-        if candidate.is_file():
-            if i > 0:
-                preferred = Path(*_LOCAL_SUPPRESSIONS_CANDIDATES[0])
-                print(
-                    f"INFO: loaded local suppressions from legacy path "
-                    f"{Path(*parts)!s}. The preferred location is {preferred!s}.",
-                    file=sys.stderr,
-                )
-            return candidate
-    return None
+    text = str(value or "")
+    if not text.strip():
+        return True
+    try:
+        compiled = re.compile(text, re.IGNORECASE)
+    except (re.error, TypeError, ValueError, OverflowError):
+        return False
+    hits = sum(1 for p in probes if compiled.search(p))
+    return hits * 2 > len(probes)
+
+
+# A local rule's line range narrows a match only when it spans fewer lines than this.
+_MAX_NARROW_LINE_SPAN = 1000
 
 
 def _has_match_constraint(raw: dict[str, Any]) -> bool:
-    """True if a raw rule narrows what it matches.
+    """True if a raw local rule narrows what it matches (GHSA-2p82-w46c-x48v).
 
-    A rule with no `match` object, or one whose match keys are all empty/zero,
-    matches every finding. Such catch-all rules are only permitted in the
-    trusted global config, never in the PR-controlled local file.
+    A rule counts as narrow when at least one of its match keys is a real constraint:
+
+    - ``file``: a regex that matches at most half of ``_PROBE_FILES``.
+    - ``pattern``: a regex that matches at most half of ``_PROBE_TEXTS``.
+    - ``code``: a non-blank prefix.
+    - ``line``: a line number above 0.
+    - ``line_start`` and ``line_end`` together: a range of fewer than ``_MAX_NARROW_LINE_SPAN``
+      lines. A range with one bound, or a huge range such as ``line_end: 999999999``,
+      covers almost every line, so it does not count.
+
+    So ``.``, ``.*``, ``^``, ``$``, ``.+``, ``\\S``, ``[\\s\\S]*`` and other regexes that
+    match almost any text are rejected the same way an empty match is. ``line_text``
+    narrows a rule but does not count on its own. A rule with no ``match`` object never
+    counts. This check is defense in depth. The main control is that the local file is read
+    from the base ref, so a pull request cannot add rules for itself.
     """
     match = raw.get("match")
     if not isinstance(match, dict):
         return False
-    if any(str(match.get(key, "")).strip() for key in ("file", "pattern", "code")):
+    if match.get("file") and not _is_broad_regex(match.get("file"), _PROBE_FILES):
         return True
-    return any(_safe_int(match.get(key, 0)) > 0 for key in ("line", "line_start", "line_end"))
+    if match.get("pattern") and not _is_broad_regex(match.get("pattern"), _PROBE_TEXTS):
+        return True
+    if str(match.get("code", "")).strip():
+        return True
+    if _safe_int(match.get("line", 0)) > 0:
+        return True
+    start = _safe_int(match.get("line_start", 0))
+    end = _safe_int(match.get("line_end", 0))
+    return start > 0 and start <= end and end - start < _MAX_NARROW_LINE_SPAN
 
 
 def _safe_int(val: str | int | float | None) -> int:
@@ -191,10 +229,11 @@ def _safe_int(val: str | int | float | None) -> int:
         return 0
 
 
-def _parse_rule(raw: dict[str, Any]) -> SuppressionRule:
+def _parse_rule(raw: dict[str, Any], *, workspace: str = ".") -> SuppressionRule:
     match = raw.get("match", {})
     match_file = match.get("file", "")
     match_pattern = match.get("pattern", "")
+    match_line_text = match.get("line_text", "")
     return SuppressionRule(
         id=raw.get("id", ""),
         reason=raw.get("reason", ""),
@@ -204,22 +243,29 @@ def _parse_rule(raw: dict[str, Any]) -> SuppressionRule:
         match_line_start=_safe_int(match.get("line_start", 0)),
         match_line_end=_safe_int(match.get("line_end", 0)),
         match_code=str(match.get("code", "")),
+        match_line_text=match_line_text,
         verify=raw.get("verify", ""),
         # Pre-compile non-empty patterns once here; _rule_matches uses them
         # directly rather than calling re.compile() on every finding×rule pair.
         _match_file_re=re.compile(match_file, re.IGNORECASE) if match_file else None,
         _match_pattern_re=re.compile(match_pattern, re.IGNORECASE) if match_pattern else None,
+        _match_line_text_re=re.compile(match_line_text, re.IGNORECASE) if match_line_text else None,
+        _workspace=workspace,
     )
 
 
 def apply_suppressions(
     findings: list[Finding],
     rules: list[SuppressionRule],
+    *,
+    matched_rule_ids: list[str] | None = None,
 ) -> tuple[list[Finding], int]:
     """Return (kept_findings, suppressed_count).
 
     For rules with a verify field, confirm the version exists via the
-    appropriate registry before accepting the suppression.
+    appropriate registry before accepting the suppression. When
+    *matched_rule_ids* is given, the id of the rule that hid each suppressed
+    finding is appended to it, for the notice in the review body.
     """
     kept: list[Finding] = []
     suppressed_count = 0
@@ -230,14 +276,13 @@ def apply_suppressions(
             kept.append(finding)
             continue
 
-        if matching_rule.verify:
-            if _verify_version(finding, matching_rule.verify):
-                suppressed_count += 1
-            else:
-                # Registry unavailable or version not confirmed — keep finding
-                kept.append(finding)
-        else:
-            suppressed_count += 1
+        if matching_rule.verify and not _verify_version(finding, matching_rule.verify):
+            # Registry unavailable or version not confirmed: keep the finding
+            kept.append(finding)
+            continue
+        suppressed_count += 1
+        if matched_rule_ids is not None:
+            matched_rule_ids.append(matching_rule.id)
 
     return kept, suppressed_count
 
@@ -288,9 +333,44 @@ def _rule_matches(finding: Finding, rule: SuppressionRule) -> bool:
         # Overlap: finding span overlaps rule window
         if f_end < r_start or f_start > r_end:
             return False
-    if rule.match_code and not finding.finding.startswith(rule.match_code):  # noqa: SIM103
+    if rule.match_code and not finding.finding.startswith(rule.match_code):
         return False
+    if rule.match_line_text:
+        if finding.line is None:
+            return False
+        line_pat = rule._match_line_text_re or re.compile(rule.match_line_text, re.IGNORECASE)
+        line_text = _line_at(rule._workspace, finding.file, finding.line)
+        if line_text is None or not line_pat.search(line_text):
+            return False
     return True
+
+
+_LINE_TEXT_MAX_BYTES = 1_048_576
+
+
+def _line_at(workspace: str, rel_path: str, line_no: int) -> str | None:
+    """Text of line *line_no* (1-based) of *rel_path* in the checkout, or None.
+
+    Reads only a regular file inside *workspace*: no absolute path, no ``..``,
+    and no symlink that leads outside. A file over 1 MiB, a missing file, or a
+    line past the end gives None, so the rule does not match.
+    """
+    if not rel_path or line_no < 1 or Path(rel_path).is_absolute() or ".." in Path(rel_path).parts:
+        return None
+    try:
+        root = Path(workspace or ".").resolve()
+        target = (root / rel_path).resolve()
+        if not target.is_relative_to(root) or not target.is_file():
+            return None
+        if target.stat().st_size > _LINE_TEXT_MAX_BYTES:
+            return None
+        with target.open(encoding="utf-8", errors="replace") as fh:
+            for i, text in enumerate(fh, start=1):
+                if i == line_no:
+                    return text.rstrip("\r\n")
+    except OSError:
+        return None
+    return None
 
 
 # verify_type -> the *name* of the module-level handler function (looked up

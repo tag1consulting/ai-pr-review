@@ -16,7 +16,7 @@ Provider differences from GitHub:
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import quote
@@ -24,6 +24,13 @@ from urllib.parse import quote
 import httpx
 
 from ai_pr_review.findings.models import Finding
+from ai_pr_review.vcs._blockers import (
+    BLOCKING_SEVERITIES,
+    PriorBlockers,
+    StaleScope,
+    collect_prior_blockers,
+    scan_body,
+)
 from ai_pr_review.vcs._body import (
     TOKEN_TABLE_OPEN_MARKER,
     also_reported_notes,
@@ -53,6 +60,7 @@ from ai_pr_review.vcs.marker import (
     build_inline_meta_marker,
     build_summary_marker,
     build_usage_block,
+    extract_id_map,
     extract_summary_sha,
     has_skip_marker,
 )
@@ -76,6 +84,22 @@ _MAX_GITLAB_BODY_SIZE: Final[int] = 250_000
 # token is invalid. Callers that distinguish hard-auth-failure from "unknown"
 # check for this value and abort rather than degrading.
 _BOT_IDENTITY_AUTH_FAILED: Final[str] = "__auth_failed__"
+
+
+def _discussion_in_scope(note: dict[str, Any], scope: StaleScope) -> bool:
+    """True when this run re-evaluated the line of a discussion's first note.
+
+    A note with no new-side line (on a removed line, or not positioned)
+    counts as outdated, so it is in scope when its file is in the diff.
+    """
+    position = note.get("position") or {}
+    path = position.get("new_path") or position.get("old_path")
+    if not isinstance(path, str) or not path:
+        return scope.full
+    line = position.get("new_line")
+    if not isinstance(line, int):
+        return scope.touches(path, (), outdated=True)
+    return scope.touches(path, (line,), outdated=False)
 
 
 @dataclass(frozen=True)
@@ -129,6 +153,26 @@ def build_client(
         recorder=TapeRecorder.from_env(provider="gitlab"),
         retry_policy=retry or RetryPolicy(),
     )
+
+
+def _gitlab_body_bullets(
+    body_findings: Sequence[Finding], eligible_new: Collection[tuple[str, int]]
+) -> list[str]:
+    """Render the summary-note bullets for findings that have no inline thread.
+
+    Each bullet carries a per-note ``**[F<n>]**`` token. ``scan_body`` needs it
+    to read a High or Critical finding back as a prior blocker on the next run,
+    and without it the finding stops blocking APPROVE (GHSA-r6qw-75pj-xmjm).
+    The number only has to be unique inside this note, because GitLab has no
+    verdict commands that name a finding.
+    """
+    bullets = []
+    for number, f in enumerate(body_findings, start=1):
+        loc_note = ""
+        if f.file and f.line is not None and (f.file, f.line) not in eligible_new:
+            loc_note = " *(line not in diff)*"
+        bullets.append(format_body_finding(f, location_note=loc_note, finding_id=number))
+    return bullets
 
 
 @dataclass
@@ -683,12 +727,7 @@ class GitLabProvider:
         # richer id_map-annotated rendering those providers use.
         body_findings_section = ""
         if body_findings:
-            bullets = []
-            for f in body_findings:
-                loc_note = ""
-                if f.file and f.line is not None and (f.file, f.line) not in eligible_new:
-                    loc_note = " *(line not in diff)*"
-                bullets.append(format_body_finding(f, location_note=loc_note))
+            bullets = _gitlab_body_bullets(body_findings, eligible_new)
             body_findings_section = (
                 f"{GITLAB_BODY_FINDINGS_MARKER}\n"
                 "### Findings not attached to specific lines\n" + "\n".join(bullets)
@@ -1021,7 +1060,107 @@ class GitLabProvider:
     # ------------------------------------------------------------------
     # resolve_stale — marker-gated discussion resolution
     # ------------------------------------------------------------------
-    def resolve_stale(self, current_review_id: int | None = None) -> StaleResult:
+    def prior_blocking_findings(self) -> PriorBlockers:
+        """Unresolved bot discussions whose finding is High or Critical.
+
+        GHSA-r6qw-75pj-xmjm. GitLab has no verdict system, so an unresolved
+        bot discussion is what counts as open. Fails closed: an unknown bot
+        identity or a read error returns `PriorBlockers.unknown()`.
+        """
+        from ai_pr_review.vcs._canonical import _HEADER_SEVERITY_RE
+        from ai_pr_review.vcs.marker import extract_inline_meta
+
+        bot_username = self._get_bot_username()
+        if bot_username is None or bot_username == _BOT_IDENTITY_AUTH_FAILED:
+            logger.warning(
+                "gitlab: bot username unresolved, so earlier findings cannot be "
+                "read and APPROVE is blocked this run"
+            )
+            return PriorBlockers.unknown()
+        errors_before = len(self._errors)
+        try:
+            discussions = self._fetch_discussions()
+        except Exception as exc:  # noqa: BLE001 -- fail closed on any error
+            logger.warning("gitlab: could not read discussions, APPROVE is blocked: %s", exc)
+            return PriorBlockers.unknown()
+        if len(self._errors) != errors_before:
+            logger.warning(
+                "gitlab: could not read discussions, APPROVE is blocked: %s",
+                "; ".join(self._errors[errors_before:]),
+            )
+            return PriorBlockers.unknown()
+
+        thread_items: list[tuple[str, int | None, list[str | None], str]] = []
+        resolved_fps: set[str] = set()
+        open_fps: set[str] = set()
+        for disc in discussions:
+            notes = disc.get("notes") or []
+            if not notes:
+                continue
+            first = notes[0]
+            if not first.get("resolvable", False):
+                continue
+            body = str(first.get("body") or "")
+            author = ((first.get("author") or {}).get("username")) or None
+            if not is_owned_by_us(body, author, bot_username, kind="inline"):
+                continue
+            meta = extract_inline_meta(body)
+            if first.get("resolved", False):
+                # Anyone who can resolve a discussion clears its finding on
+                # GitLab. That is the documented limit: there is no verdict system.
+                if meta and meta.fp:
+                    resolved_fps.add(meta.fp)
+                continue
+            if meta and meta.fp:
+                open_fps.add(meta.fp)
+            severity = meta.sev if meta else None
+            if severity is None:
+                match = _HEADER_SEVERITY_RE.search(body.splitlines()[0] if body else "")
+                severity = match.group(1) if match else None
+            if severity not in BLOCKING_SEVERITIES:
+                continue
+            position = first.get("position") or {}
+            path = position.get("new_path") or position.get("old_path") or ""
+            line = position.get("new_line") or position.get("old_line")
+            location = f"{path}:{line}" if path and isinstance(line, int) else str(path)
+            thread_items.append(
+                (str(severity), None, [meta.fp if meta else None], location)
+            )
+
+        # The bot's own summary note lists findings that have no inline thread,
+        # and the notice carries earlier blockers forward. Without it, a High
+        # finding that only the summary lists would stop blocking on the next run.
+        # A fingerprint that is still open in another discussion stays open.
+        verdicts = {fp: "dismissed" for fp in resolved_fps - open_fps}
+        summary_body = ""
+        try:
+            summaries = self._list_summary_notes()
+        except Exception as exc:  # noqa: BLE001 -- fail closed on any error
+            logger.warning("gitlab: could not read the summary note, APPROVE is blocked: %s", exc)
+            return PriorBlockers.unknown()
+        if len(self._errors) != errors_before:
+            logger.warning(
+                "gitlab: could not read the summary note, APPROVE is blocked: %s",
+                "; ".join(self._errors[errors_before:]),
+            )
+            return PriorBlockers.unknown()
+        if summaries:
+            summary_body = str(summaries[0].get("body") or "")
+        blockers = collect_prior_blockers(
+            body_items=scan_body(summary_body),
+            thread_items=thread_items,
+            verdicts=verdicts,
+            id_map=extract_id_map(summary_body),
+        )
+        return PriorBlockers(
+            blockers=blockers,
+            hint="Resolve each discussion when its finding is fixed. A finding "
+            "that only the summary lists has no discussion to resolve, so it keeps blocking.",
+        )
+
+    def resolve_stale(
+        self, current_review_id: int | None = None, *, scope: StaleScope | None = None
+    ) -> StaleResult:
         bot_username = self._get_bot_username()
         if bot_username == _BOT_IDENTITY_AUTH_FAILED:
             # 4xx on GET /user means the token is invalid. The error is already
@@ -1063,6 +1202,10 @@ class GitLabProvider:
             author = ((first.get("author") or {}).get("username")) or None
             if not is_owned_by_us(body, author, bot_username, kind="inline"):
                 skipped_no_marker += 1
+                continue
+            if scope is not None and not _discussion_in_scope(first, scope):
+                # GHSA-r6qw-75pj-xmjm: an incremental run did not look at
+                # this line again, so the discussion stays open.
                 continue
             try:
                 ok, status, body_snippet = self._resolve_discussion(disc_id)

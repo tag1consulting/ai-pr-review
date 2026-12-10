@@ -7,7 +7,8 @@ Trust boundary (#1042): the workspace is untrusted PR content, and a phpcs
 ruleset is not inert data. It can set ``installed_paths``, ``<arg
 name="bootstrap">``, ``<autoload>`` and path-style ``<rule ref>`` entries,
 all of which make phpcs load PHP from the workspace. phpcs therefore never
-reads the repo ruleset. This module reads the ruleset itself as data, keeps
+reads the repo ruleset. This module reads the ruleset itself as data, from
+the base ref only (GHSA-8f3w-g3p7-w3vj), keeps
 an allowlisted subset (which files to lint, which exclude patterns, which
 installed standards and sniffs, and per-rule tweaks), and gives phpcs a
 freshly written ruleset built from that subset. This is the same approach as
@@ -29,7 +30,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ai_pr_review.analyzers._env import fork_isolated, tool_env
+from ai_pr_review.analyzers._env import tool_env
 from ai_pr_review.analyzers.native._paths import strip_workspace_prefix
 from ai_pr_review.analyzers.native._phpcs_patterns import (
     _relative_pattern_matches,  # noqa: F401 (re-export, tests import it here)
@@ -265,8 +266,8 @@ def _looks_like_drupal(php_files: list[str]) -> bool:
 def _plan_standard(php_files: list[str]) -> _Plan | None:
     """Choose what to run. None when the repo ruleset puts every changed file out of scope."""
     installed = _installed_standards()
-    # A fork run ignores the repo ruleset: its exclude patterns come from the fork tree.
-    ruleset_path = None if fork_isolated() else _find_repo_ruleset()
+    # The repo ruleset comes from the base ref on every run, fork or not (GHSA-8f3w-g3p7-w3vj).
+    ruleset_path = _find_repo_ruleset()
     if ruleset_path is not None:
         ruleset = _parse_repo_ruleset(ruleset_path, installed)
         if ruleset is None:

@@ -22,6 +22,15 @@ GitHub restricts `pull_request_target` on public repositories by default. A bloc
 | `auto` (opt in) | The run starts at once. An author whose `author_association` is in `AI_FORK_TRUSTED_ASSOCIATIONS` gets the normal pipeline. Any other author gets the fork profile and the caps. The engine does not read the approval status, so the workflow does not need `statuses: read`. |
 | `label` (opt in) | The run pauses until a maintainer approves the exact head commit. See [The label policy](#the-label-policy). |
 
+**Where the engine reads these settings.** Neither action has a `with:` input for `AI_FORK_POLICY` or the other `AI_FORK_*` settings. The engine reads them from the environment of the job step that runs the action. Set them in the `env:` of that step (or of the job):
+
+```yaml
+- uses: tag1consulting/ai-pr-review/container-action@main
+  env:
+    AI_FORK_POLICY: auto
+    AI_FORK_TRUST_NOBODY: 'true'
+```
+
 An unknown `AI_FORK_POLICY` value is ignored with a warning, and `label` applies. `label` is the safest policy that still allows a review, so an unknown value never gives the more open `auto`. A misspelled `block` also gives `label`, so check the warning in the job log after you set the policy. An unset or empty value gives the default, `block`.
 
 ## Enabling fork review
@@ -30,7 +39,7 @@ The default is `block` until a live end-to-end test of fork reviews passes. To r
 
 ## Who is trusted
 
-`AI_FORK_TRUSTED_ASSOCIATIONS` is a comma-separated list of `author_association` values. The default is `OWNER,COLLABORATOR`. `MEMBER` is not in the default list. To trust nobody, set `AI_FORK_TRUST_NOBODY=true`. It overrides the list. Do not use a value such as `NONE` in the list for this, because `NONE` is a real `author_association` value that GitHub gives to authors with no tie to the repository, so it would trust them. An empty list also does not work in a workflow that forwards a repository variable, because the workflow cannot tell an empty variable from an unset one and uses the default.
+`AI_FORK_TRUSTED_ASSOCIATIONS` is a comma-separated list of `author_association` values. The default is `OWNER,COLLABORATOR`. `MEMBER` is not in the default list. `OWNER` and `MEMBER` are trusted on the association alone. Any other value in the list, `COLLABORATOR` included, also needs write access (`write`, `maintain` or `admin`) from the collaborator permission API (#1119). A read or triage collaborator gets the fork profile, and so does an author whose lookup fails. To trust nobody, set `AI_FORK_TRUST_NOBODY=true`. It overrides the list. Do not use a value such as `NONE` in the list for this, because `NONE` is a real `author_association` value that GitHub gives to authors with no tie to the repository, so it would trust them. An empty list also does not work in a workflow that forwards a repository variable, because the workflow cannot tell an empty variable from an unset one and uses the default.
 
 A fork pull request by a trusted author gets the normal pipeline. It keeps the per-run cost ceiling and the workspace commit check. It does not get the fork profile, the PR cap, the author cap or the daily cap, and it does not count against the daily cap. The list applies to the `auto` policy only. The `label` and `block` policies treat every fork author the same.
 
@@ -53,9 +62,9 @@ A fork pull request by a non-trusted author runs under the fork profile. The pro
 
 **A scrubbed environment.** Every analyzer and every git subprocess gets an environment built from an allowlist. It holds `PATH`, a fresh temporary `HOME`, `LC_ALL`, `PYTHONSAFEPATH=1` and a few per-tool variables. No LLM key, `GH_TOKEN`, `GITHUB_TOKEN` or `ACTIONS_*` value reaches a subprocess. This part applies to every run, not only to fork runs. On a fork run, `AI_ANALYZER_ENV_PASSTHROUGH` has no effect, and the proxy and certificate variables do not pass.
 
-**Only analyzers with a trusted or isolated configuration.** These analyzers run: phpcs, phpstan, checkov, tflint, ruff (with `--isolated`), trufflehog (without the repository config), docs-api-check, docs-ref-check, docs-drift-check, dep-exists, cve-check and suppression-check. These analyzers are skipped: eslint, golangci-lint, semgrep, shellcheck, hadolint and kube-linter. A fork review therefore has fewer static findings than a normal review. The review comment names the skipped analyzers that had files to check.
+**Only analyzers with a trusted or isolated configuration.** These analyzers run: phpcs, phpstan, checkov, tflint, ruff (with a config from the base branch, or `--isolated` when none is usable), trufflehog (with a config from the base branch only), docs-api-check, docs-ref-check, docs-drift-check, dep-exists, cve-check and suppression-check. These analyzers are skipped: eslint, golangci-lint, semgrep, shellcheck, hadolint and kube-linter. A fork review therefore has fewer static findings than a normal review. The review comment names the skipped analyzers that had files to check.
 
-**Suppression rules from the base branch.** Under the fork profile, the engine reads `.ai-pr-review/suppressions.json` and its legacy path from the base branch, never from the fork tree. On every run, a rule with an invalid regular expression is dropped alone and the other rules stay.
+**Repo config from the base branch.** On every gated fork run, the engine reads `.ai-pr-review/suppressions.json`, `policy.yml` and their legacy paths from the base branch, never from the fork tree. `AI_POLICY_SOURCE=workspace` does not apply to a fork run. On every run, a rule with an invalid regular expression is dropped alone and the other rules stay.
 
 **No low-value text in the prompts.** A fork run sends no PR body, no commit message, no open-issue title and no branch name to a model. It does not run the pr-summarizer or the issue-linker. The PR title stays, and the engine escapes it. A fork review has no PR summary. The comment holds one fixed line in its place, so that the watermark still advances.
 
@@ -98,9 +107,9 @@ A fork pull request by a non-trusted author has four caps. A run that would pass
 
 **Fail closed.** If the engine cannot read or write a ledger, cannot read the author's open pull requests, or cannot estimate the cost, the run pauses. The pause comment names the workflow run when the CI environment provides its address. The cause is in the log of that run.
 
-**Resume.** A maintainer comments `/ai-pr-review rescan` on a paused pull request. The engine counts each rescan comment from an owner, member or collaborator once. One rescan adds one run and `AI_FORK_MAX_COST_USD` to the cap of that pull request. It does not reset the count, and it does not change the author cap or the daily cap. Each further run after a pause needs another rescan.
+**Resume.** A maintainer comments `/ai-pr-review rescan` on a paused pull request. The engine counts each rescan comment once when its author has write access to the repository (from the collaborator permission API) and is not the pull request author. Org membership alone is not enough (GHSA-w78g-2cr2-mhpm). One rescan adds one run and `AI_FORK_MAX_COST_USD` to the cap of that pull request. It does not reset the count, and it does not change the author cap or the daily cap. Each further run after a pause needs another rescan.
 
-A rescan runs through the `slash-commands.yml` workflow. That workflow does not read the environment of your review job. It forwards all seven fork settings from the repository variables of the calling repository: `AI_FORK_POLICY`, `AI_FORK_TRUSTED_ASSOCIATIONS`, `AI_FORK_TRUST_NOBODY`, `AI_FORK_MAX_COST_USD`, `AI_FORK_DAILY_MAX_COST_USD`, `AI_FORK_DAILY_RESERVED_SHARE` and `AI_FAIL_ON_FORK_GATE`. If you change a setting, set it as a repository variable too, or the rescan applies the default. Only an owner, member or collaborator can start a rescan.
+A rescan runs through the `slash-commands.yml` workflow. That workflow does not read the environment of your review job. It forwards all seven fork settings from the repository variables of the calling repository: `AI_FORK_POLICY`, `AI_FORK_TRUSTED_ASSOCIATIONS`, `AI_FORK_TRUST_NOBODY`, `AI_FORK_MAX_COST_USD`, `AI_FORK_DAILY_MAX_COST_USD`, `AI_FORK_DAILY_RESERVED_SHARE` and `AI_FAIL_ON_FORK_GATE`. If you change a setting, set it as a repository variable too, or the rescan applies the default. Only a user with write access can start a rescan, and the same user can resume a paused pull request with it. An organization member needs write access too.
 
 ## The spend issue
 
@@ -129,7 +138,7 @@ The approval covers one commit. After a push, the new commit has no status, and 
 Limits of the `label` policy:
 
 - The status names the head commit that the label event carried. A push while the maintainer was reading, before the label was added, is approved with the new head. The workflow rejects the approval if the pull request moved after the label event. It cannot know which commit the maintainer read.
-- Any token with `statuses: write` on the base repository can create the approval status. A workflow with write-all token permissions that runs fork code could create the status itself.
+- Any workflow or user with `statuses: write` on the base repository can create the `ai-pr-review/fork-approval` status. A workflow with write-all token permissions that runs fork code could create the status itself.
 - A skip comment stays after an approved run.
 
 ## Make a pause visible to a required check
@@ -146,11 +155,10 @@ The `auto` policy reduces risk. It does not remove it. Read [SECURITY.md](https:
 - **The caps are best effort.** A user with write access can edit or delete the ledger comments and so reset a cap.
 - **Many accounts can use up the daily cap.** Fork reviews then pause until the window moves on. Trusted pull requests are not affected.
 - **A trusted author can carry untrusted commits.** The engine trusts the author of the pull request and not each commit in it.
-- **`COLLABORATOR` can include low-privilege accounts.** Check who has that association in your repository, or remove it from `AI_FORK_TRUSTED_ASSOCIATIONS`.
 - **Forks get fewer analyzers.** The skipped analyzers return only when each one has a trusted configuration.
-- **Some analyzers read files from the fork tree.** dep-exists reads `.npmrc`, `.yarnrc` and `.cargo/config` to decide whether to skip itself, so a fork can silence findings about unknown packages for its own pull request. docs-drift-check uses `rg`, so `.gitignore`, `.ignore` and `.rgignore` can hide references to a deleted file. ruff and trufflehog still honor inline suppressions in fork files, and trufflehog follows symlinks in changed files. The engine reads SARIF files at the `AI_SARIF_PATHS` paths from the fork tree. `AI_POLICY_SOURCE=workspace` reads `policy.yml` from the fork tree.
+- **Some analyzers read files from the fork tree.** dep-exists reads its registry settings from the base ref and not from the fork tree, so a fork cannot silence findings about unknown packages. docs-drift-check uses `rg`, so `.gitignore`, `.ignore` and `.rgignore` can hide references to a deleted file. ruff and trufflehog still honor inline suppressions in fork files, and trufflehog follows symlinks in changed files. The engine reads SARIF files at the `AI_SARIF_PATHS` paths from the fork tree. `AI_POLICY_SOURCE=workspace` reads `policy.yml` from the fork tree.
 - **The credential check has gaps.** It does not look for `core.sshCommand`, `core.askPass`, `http.cookieFile`, `http.proxy` with a user name or `config.worktree`. Use `persist-credentials: false`.
-- **Another workflow that runs as the bot login can write a valid-looking ledger entry.** This has the same trust level as the summary and skip markers.
+- **Every workflow that posts with `GITHUB_TOKEN` shares the bot login.** All such workflows in the repository post as `github-actions[bot]`, so any of them can write a comment that the engine accepts as its own state. This includes ledger entries and the summary and skip markers. See [SECURITY.md](https://github.com/tag1consulting/ai-pr-review/blob/main/SECURITY.md).
 - **The gate covers the engine only.** Every other step in your workflow runs on every fork push. This includes `actions/checkout` of the fork head and any step that runs analyzers on the fork tree. Keep those steps free of secrets.
 - **Only a command that starts a review is gated.** Slash commands that make no model call are not.
 - **Self-hosted runners can keep files between jobs.** Use a clean runner for fork pull requests.

@@ -1272,3 +1272,29 @@ def test_the_fit_falls_back_to_a_plain_cut_when_the_markers_fill_the_limit() -> 
     out = _fit(text)
     assert len(out.encode("utf-8")) <= MAX_BODY_BYTES
     assert out.count("<!--") == out.count("-->")
+
+
+def test_a_skip_run_passes_the_unreviewed_text_files_to_the_veto(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GHSA-7qgj: the skip path builds its own DiffContext, so it must carry the files too."""
+    import anyio
+
+    from ai_pr_review import cli
+    from ai_pr_review.review.runtime import SkipPlan
+    from tests.python.test_fork_gate import _make_config
+
+    captured: dict[str, Any] = {}
+
+    async def fake_run_review(**kwargs: Any) -> Any:
+        captured["unreviewed"] = kwargs["diff"].unreviewed_text_files
+        return SimpleNamespace()
+
+    import ai_pr_review.orchestrate as orch
+
+    monkeypatch.setattr(orch, "run_review", fake_run_review)
+    config = _make_config(event_name="pull_request_target", head_sha="a" * 40)
+    plan = SkipPlan(
+        reason="r", provider=object(),  # type: ignore[arg-type]
+        diff_text="", head_sha="a" * 40, unreviewed_text_files=("run.sh",),
+    )
+    anyio.run(lambda: cli._orchestrate_skip(plan, config=config))  # type: ignore[misc]
+    assert captured["unreviewed"] == ("run.sh",)

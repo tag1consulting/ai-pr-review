@@ -296,3 +296,43 @@ def test_normalize_approval_ceiling_accepts_known_forms(raw: str, expected: str)
 def test_normalize_approval_ceiling_rejects_unknown_value(bad: str) -> None:
     with pytest.raises(ValueError, match="Invalid approval ceiling"):
         normalize_approval_ceiling(bad)
+
+
+# ---------------------------------------------------------------------------
+# GHSA-r6qw-75pj-xmjm: earlier open High/Critical findings (prior_blockers)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("prior", [("F1",), None])
+def test_prior_blockers_turn_a_clean_run_into_comment(prior: tuple[str, ...] | None) -> None:
+    out = classify_review_outcome([], [], "quick", prior_blockers=prior)
+    assert out.event == "COMMENT"
+    assert out.may_approve is False
+    assert out.incomplete is False
+    assert out.finding_total == 0
+
+
+@pytest.mark.parametrize("prior", [("F1",), None])
+def test_prior_blockers_turn_a_medium_low_approve_into_comment(
+    prior: tuple[str, ...] | None,
+) -> None:
+    out = classify_review_outcome([_medium(), _low()], [], "quick", prior_blockers=prior)
+    assert out.event == "COMMENT"
+    assert out.may_approve is False
+    assert out.risk == "Medium"
+
+
+def test_prior_blockers_keep_request_changes() -> None:
+    out = classify_review_outcome([_critical()], [], "full", prior_blockers=("F1",))
+    assert out.event == "REQUEST_CHANGES"
+    assert out.may_approve is False
+
+
+def test_no_prior_blockers_still_approves() -> None:
+    assert classify_review_outcome([], [], "quick", prior_blockers=()).event == "APPROVE"
+    assert classify_review_outcome([], [], "quick").event == "APPROVE"
+
+
+def test_prior_blockers_must_be_keyword_only() -> None:
+    with pytest.raises(TypeError):
+        classify_review_outcome([], [], "quick", ("F1",))  # type: ignore[misc]

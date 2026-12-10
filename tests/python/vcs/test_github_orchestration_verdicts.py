@@ -56,6 +56,10 @@ def _make_provider(
     rec = _Recorder()
 
     def _wrap(request: httpx.Request) -> httpx.Response:
+        # A verdict is recorded only for a user who is not the PR author, so the
+        # provider reads the author. Not recorded, so call assertions stay exact.
+        if request.method == "GET" and request.url.path == "/repos/o/r/pulls/1":
+            return httpx.Response(200, json={"user": {"login": "pr-author"}})
         body = None
         if request.content:
             try:
@@ -172,7 +176,17 @@ def test_verdict_put_targets_newest_non_empty_review_not_implicit_reply_review()
     bullet = format_body_finding(f, finding_id=2)
     review_body = "### Findings not attached to specific lines\n\n" + bullet + "\n"
 
+    dismissed: list[str] = []
+
     def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "POST" and str(req.url).endswith("/graphql"):
+            return httpx.Response(200, json={"data": {"repository": {"pullRequest": {"reviewThreads": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}}})
+        if req.method == "PUT" and "/dismissals" in str(req.url):
+            dismissed.append(str(req.url))
+            return httpx.Response(200, json={})
+        if req.method == "GET" and str(req.url).endswith("/reviews/9"):
+            return httpx.Response(200, json={"id": 9, "state": "CHANGES_REQUESTED"})
         if req.method == "GET" and "/reviews" in str(req.url):
             return httpx.Response(
                 200,
@@ -194,6 +208,8 @@ def test_verdict_put_targets_newest_non_empty_review_not_implicit_reply_review()
     puts = _put_bodies(rec, "/reviews/9")
     assert len(puts) == 1
     assert extract_verdicts(puts[0]) == {fingerprint(f): "dismissed"}
+    # The review had no other open finding, so the body-level verdict clears it.
+    assert [u for u in dismissed if "/reviews/9/" in u]
 
 
 def test_record_verdict_seeds_from_union_not_just_canonical_body() -> None:
@@ -721,7 +737,17 @@ def test_dismiss_by_finding_id_recomputes_headline_for_body_finding() -> None:
         entries, "\U0001f7e1 **Overall Risk:** Medium | **Findings:** 2 (1 inline)"
     ) + "\n### Findings not attached to specific lines\n\n" + bullet + "\n"
 
+    dismissed: list[str] = []
+
     def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "POST" and str(req.url).endswith("/graphql"):
+            return httpx.Response(200, json={"data": {"repository": {"pullRequest": {"reviewThreads": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}}})
+        if req.method == "PUT" and "/dismissals" in str(req.url):
+            dismissed.append(str(req.url))
+            return httpx.Response(200, json={})
+        if req.method == "GET" and str(req.url).endswith("/reviews/9"):
+            return httpx.Response(200, json={"id": 9, "state": "CHANGES_REQUESTED"})
         if req.method == "GET" and "/reviews" in str(req.url):
             return httpx.Response(
                 200,

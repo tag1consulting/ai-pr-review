@@ -110,7 +110,7 @@ inputs:
 
   policy-source:
     description: >
-      Where .github/ai-pr-review/policy.yml is read from: 'base-ref'
+      Where policy.yml and the local suppressions.json are read from: 'base-ref'
       (default) reads via `git show origin/<base-ref>:...`, never the PR
       head's working tree -- the only choice that adds real protection
       under a base-controlled workflow trigger (pull_request_target). Under
@@ -522,27 +522,19 @@ runs:
         [[ -n "$_API_KEY" ]] && echo "::add-mask::$_API_KEY"
         [[ -n "$_GH_TOKEN" ]] && echo "::add-mask::$_GH_TOKEN"
 
-    - name: Validate provider and export API key
+    - name: Validate provider
       shell: bash
       env:
         _PROVIDER: ${{ inputs.provider }}
-        _API_KEY: ${{ inputs.api-key }}
       run: |
         # Valid provider set mirrors config.py:_PROVIDER_DEFAULTS + llm/client.py dispatch.
         # Keep in sync with: ai_pr_review/config.py (_PROVIDER_DEFAULTS keys + openai-compatible)
         #                    ai_pr_review/llm/client.py (ValueError message at line ~63)
+        #                    the *_API_KEY expressions in the "Run AI review" step below
+        # Do not write the API key to $GITHUB_ENV. Later steps of the calling
+        # job would inherit it. The "Run AI review" step sets it in its own env.
         case "$_PROVIDER" in
-          anthropic)
-            echo "ANTHROPIC_API_KEY=$_API_KEY" >> "$GITHUB_ENV"
-            ;;
-          openai|openai-compatible)
-            echo "OPENAI_API_KEY=$_API_KEY" >> "$GITHUB_ENV"
-            ;;
-          google)
-            echo "GOOGLE_API_KEY=$_API_KEY" >> "$GITHUB_ENV"
-            ;;
-          bedrock-proxy)
-            echo "BEDROCK_API_KEY=$_API_KEY" >> "$GITHUB_ENV"
+          anthropic|openai|openai-compatible|google|bedrock-proxy)
             ;;
           *)
             echo "ERROR: Unknown provider '$_PROVIDER'. Valid values: anthropic | openai | openai-compatible | google | bedrock-proxy" >&2
@@ -567,9 +559,12 @@ runs:
         MAX_DIFF_LINES: ${{ inputs.max-diff-lines }}
         AI_MODEL_STANDARD: ${{ inputs.model-standard }}
         AI_MODEL_PREMIUM: ${{ inputs.model-premium }}
-        # The provider-specific API key is exported to $GITHUB_ENV in the
-        # preceding "Validate provider and export API key" step, so only the
-        # matching var is set in the environment by the time this step runs.
+        # Only the key variable that matches the provider gets the key. The
+        # others are empty. The key is set for this step only.
+        ANTHROPIC_API_KEY: ${{ inputs.provider == 'anthropic' && inputs.api-key || '' }}
+        OPENAI_API_KEY: ${{ (inputs.provider == 'openai' || inputs.provider == 'openai-compatible') && inputs.api-key || '' }}
+        GOOGLE_API_KEY: ${{ inputs.provider == 'google' && inputs.api-key || '' }}
+        BEDROCK_API_KEY: ${{ inputs.provider == 'bedrock-proxy' && inputs.api-key || '' }}
         OPENAI_BASE_URL: ${{ inputs.base-url }}
         BEDROCK_API_URL: ${{ inputs.base-url }}
         # GitHub context

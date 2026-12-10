@@ -18,7 +18,8 @@ Scope, on purpose:
   public proxy, so a check would raise false High findings.
 - It fails open. A timeout, a rate limit, a redirect, an oversize body, or any
   status other than 200 or 404 gives no finding.
-- A repository that uses a private registry is skipped for that ecosystem.
+- A repository that uses a private registry is skipped for that ecosystem. The registry
+  settings are read from the base ref only, never from the pull request tree.
 
 Trust boundary: a package name comes from the diff, so it is untrusted. Each name
 must match a strict per-ecosystem pattern before it is placed in a URL. A name
@@ -42,6 +43,7 @@ from urllib.parse import quote
 
 import httpx
 
+from ai_pr_review.analyzers.native._base_config import read_base_file
 from ai_pr_review.diff.parse import FileDiff, Hunk, parse_diff, split_lines
 from ai_pr_review.findings.models import Finding
 from ai_pr_review.manifest import ChangedFiles
@@ -307,41 +309,27 @@ def _deps_from_package_json(path: str, added: list[tuple[int, str]]) -> list[Dep
     return deps
 
 
-def _read_registry_config(candidate: Path) -> str | None:
-    """The text of a registry config file, or None when it is absent.
+def _base_text(path: Path) -> str | None:
+    """The text of *path* at the base ref, or None.
 
-    A file that exists and cannot be read (a permission error, for example) may hold a private
-    registry. It is reported as a private registry, so the ecosystem is skipped, because a
-    public lookup would give a false High finding that blocks the pull request.
+    Registry config counts only when it is on the base ref (GHSA-8f3w-g3p7-w3vj). A file in the
+    pull request tree is written by the author, who could name a registry to silence the check.
+    None covers a missing file, no base ref, and a read error. Each of those means "no private
+    registry", so the dependency is checked, which is the stricter result.
     """
-    try:
-        return candidate.read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        logger.warning(
-            "[ai-pr-review] dep-exists: cannot read %r (%s), so its ecosystem is treated as having a private registry",
-            str(candidate), type(exc).__name__,
-        )
-        return _UNREADABLE
-
-
-_UNREADABLE = "\0unreadable"
+    return read_base_file(path.as_posix())
 
 
 def _has_private_npm_registry(directory: Path) -> bool:
     for candidate in (directory / ".npmrc", Path(".npmrc")):
-        text = _read_registry_config(candidate)
-        if text is None:
-            continue
-        if text is _UNREADABLE or re.search(r"^\s*(?:@[\w.-]+:)?registry\s*=", text, re.MULTILINE):
+        text = _base_text(candidate)
+        if text is not None and re.search(r"^\s*(?:@[\w.-]+:)?registry\s*=", text, re.MULTILINE):
             return True
     return False
 
 
 def _deps_from_requirements(path: str, added: list[tuple[int, str]]) -> list[Dep]:
-    full = _read(path)
-    if any(flag in full for flag in _PRIVATE_INDEX_FLAGS):
+    if any(flag in (_base_text(Path(path)) or "") for flag in _PRIVATE_INDEX_FLAGS):
         return []
     deps: list[Dep] = []
     for line_no, text in added:
@@ -388,12 +376,22 @@ def _has_private_cargo_registry(directory: Path) -> bool:
         Path(".cargo/config.toml"),
         Path(".cargo/config"),
     ):
-        text = _read_registry_config(candidate)
-        if text is None:
-            continue
-        if text is _UNREADABLE or re.search(r"^\s*\[(?:registries|source)\b", text, re.MULTILINE):
+        text = _base_text(candidate)
+        if text is not None and re.search(r"^\s*\[(?:registries|source)\b", text, re.MULTILINE):
             return True
     return False
+
+
+def _base_composer_has_repositories(path: str) -> bool:
+    """True when composer.json at the base ref declares `repositories` (a private source)."""
+    text = _base_text(Path(path))
+    if text is None:
+        return False
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and bool(data.get("repositories"))
 
 
 def _deps_from_composer_json(path: str, added: list[tuple[int, str]]) -> list[Dep]:
@@ -402,7 +400,7 @@ def _deps_from_composer_json(path: str, added: list[tuple[int, str]]) -> list[De
     except ValueError as exc:
         logger.warning("[ai-pr-review] dep-exists: cannot parse %r, its new dependencies are not checked: %s", path, exc)
         return []
-    if not isinstance(data, dict) or data.get("repositories"):
+    if not isinstance(data, dict) or _base_composer_has_repositories(path):
         return []
     deps: list[Dep] = []
     for section in ("require", "require-dev"):
@@ -419,8 +417,8 @@ def _deps_from_composer_json(path: str, added: list[tuple[int, str]]) -> list[De
 
 
 def _deps_from_gemfile(path: str, added: list[tuple[int, str]]) -> list[Dep]:
-    full = _read(path)
-    for source in re.findall(r"""^\s*source\s+['"]([^'"]+)['"]""", full, re.MULTILINE):
+    base = _base_text(Path(path)) or ""
+    for source in re.findall(r"""^\s*source\s+['"]([^'"]+)['"]""", base, re.MULTILINE):
         if "rubygems.org" not in source:
             return []
     deps: list[Dep] = []

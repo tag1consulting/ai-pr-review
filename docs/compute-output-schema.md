@@ -21,6 +21,7 @@ This page describes the JSON payload that the `compute` subcommand (`python -m a
   "is_incremental": false,
   "languages": ["Python", "Shell"],
   "merge_filter_fallback_reason": null,
+  "unreviewed_text_files": [],
   "findings": [],
   "token_log": []
 }
@@ -41,10 +42,11 @@ This page describes the JSON payload that the `compute` subcommand (`python -m a
 | `is_incremental` | bool | True if this is an incremental (watermark) diff. |
 | `languages` | string[] | Detected language labels. |
 | `merge_filter_fallback_reason` | string \| null | Set when `ignore-merge-commits` filtering fell back to the unfiltered diff (for example, filtering would have produced an empty diff). Null otherwise. |
+| `unreviewed_text_files` | string[] | Changed files whose content changed but whose diff shows no hunks, for example a text file that git shows as binary. A review with any such file does not approve. Real binary files with a binary extension (such as `.png`) are not listed. |
 | `findings` | Finding[] | Reserved. `run_compute` always writes an empty array. |
 | `token_log` | TokenEntry[] | Reserved. `run_compute` always writes an empty array. |
 
-Skip payloads (`skip` is true) include only `skip`, `reason`, `diff`, `changed_files`, `manifest`, `findings`, and `token_log`. They omit `diff_label`, `base`, `head`, `is_incremental`, `languages`, and `merge_filter_fallback_reason`.
+Skip payloads (`skip` is true) include only `skip`, `reason`, `diff`, `changed_files`, `manifest`, `findings`, and `token_log`. They omit `diff_label`, `base`, `head`, `is_incremental`, `languages`, `merge_filter_fallback_reason`, and `unreviewed_text_files`.
 
 ## Finding schema
 

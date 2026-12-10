@@ -92,13 +92,13 @@ Once `pr-review.yml` is merged to your default branch, post these commands in an
 | `/ai-pr-review skip` | Add `skip-ai-review` label to suppress the next review |
 | `/ai-pr-review help` | Post the command list as a reply |
 | `/ai-pr-review dismiss` | Reply to an inline review comment to mark that thread a false positive (dispatched via `pull_request_review_comment`, not `issue_comment`) |
-| `/ai-pr-review false-positive [reason]` | **Learning loop.** Persist a false-positive verdict to the learning store. Post as a reply on the AI's inline finding (recommended: also resolves the thread on success) **or** as a top-level PR comment. Requires `AI_REVIEW_FEEDBACK_LOOP=true`. OWNER/MEMBER only. |
+| `/ai-pr-review false-positive [reason]` | **Learning loop.** Persist a false-positive verdict to the learning store. Post as a reply on the AI's inline finding (recommended: also resolves the thread on success) **or** as a top-level PR comment. Requires `AI_REVIEW_FEEDBACK_LOOP=true`. Organization members with write access only. |
 | `/ai-pr-review wont-fix [reason]` | **Learning loop.** Persist a "won't fix / by design" verdict. Same posting rules as `false-positive` (review-thread reply preferred). |
 | `/ai-pr-review feedback <text>` | **Learning loop.** Persist free-form feedback for future review runs. |
 | `/ai-pr-review explain` | **Learning loop.** Request a longer explanation (stub for now). |
 | `/ai-pr-review revise <hint>` | **Learning loop.** Request agent revision with a hint (stub for now). |
 
-The basic commands (`rescan`, `review-full`, `skip`, `dismiss`, `help`) allow OWNER, MEMBER, or COLLABORATOR. The learning-loop commands are restricted to OWNER and MEMBER only because they persist data that influences every future review repo-wide. Both restrictions are enforced via `author_association` guards in the workflow: GitHub does **not** do this automatically.
+The basic commands (`rescan`, `review-full`, `skip`, `dismiss`, `help`) need write access to the repository. The learning-loop commands need organization membership and write access, because they persist data that influences every future review repo-wide. Both rules are enforced by the `authorize` job through the GitHub API: GitHub does **not** do this automatically.
 
 See [docs/slash-commands.md](../docs/slash-commands.md) for full details.
 

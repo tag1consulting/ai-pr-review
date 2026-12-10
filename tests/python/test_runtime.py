@@ -21,6 +21,7 @@ from ai_pr_review.review.runtime import (
     _warn_if_context_enrichment_inert,
     build_review_runtime,
 )
+from ai_pr_review.vcs._blockers import PriorBlockers
 from ai_pr_review.vcs.protocol import (
     FindingsResult,
     StaleResult,
@@ -126,6 +127,9 @@ class _FakeProvider:
 
     def resolve_stale(self) -> StaleResult:
         return StaleResult(threads_resolved=0, reviews_dismissed=0)
+
+    def prior_blocking_findings(self) -> PriorBlockers:
+        return PriorBlockers()
 
     def advance_sha_watermark(self, new_sha: str) -> bool:
         return False
@@ -259,6 +263,26 @@ class TestBuildReviewRuntimeFullPath:
             result = await build_review_runtime(config, provider_factory=lambda: provider)
 
         assert isinstance(result, ReviewRuntime)
+
+    @pytest.mark.anyio
+    async def test_runtime_diff_carries_the_unreviewed_text_files(self, tmp_path: Path) -> None:
+        """GHSA-7qgj-qpm8-2hfc: the compute result must reach `DiffContext`, or the
+        approval veto in `run_review` never fires in production."""
+        config = _make_config()
+        provider = _make_fake_provider()
+        diff_file = tmp_path / "diff.txt"
+        hidden = _make_diff_result()
+        hidden.unreviewed_text_files = ["run.sh"]
+
+        with (
+            patch("ai_pr_review.diff.compute.compute_diff", return_value=hidden),
+            patch("ai_pr_review.agents.gates.evaluate_gates", return_value={}),
+            patch.dict("os.environ", {"AI_PR_REVIEW_DIFF_FILE": str(diff_file)}, clear=False),
+        ):
+            runtime = await build_review_runtime(config, provider_factory=lambda: provider)
+
+        assert isinstance(runtime, ReviewRuntime)
+        assert runtime.diff.unreviewed_text_files == ("run.sh",)
 
     @pytest.mark.anyio
     async def test_runtime_has_non_empty_agents(self, tmp_path: Path) -> None:
@@ -715,6 +739,32 @@ class TestBuildReviewRuntimeCostCeiling:
         assert result.diff_text == diff_result.diff_text
         assert result.analyzer_diff_scope == "drop"
         assert isinstance(result.suppression_rules, tuple)
+
+    @pytest.mark.anyio
+    async def test_ceiling_skip_plan_carries_the_unreviewed_text_files(
+        self, tmp_path: Path,
+    ) -> None:
+        """GHSA-7qgj: a cost-ceiling skip must not drop the files the diff hides."""
+        config = _make_config(max_cost_usd=0.000001)
+        provider = _make_fake_provider()
+        diff_result = _make_diff_result()
+        diff_result.unreviewed_text_files = ["run.sh"]
+
+        with (
+            patch("ai_pr_review.diff.compute.compute_diff", return_value=diff_result),
+            patch("ai_pr_review.agents.gates.evaluate_gates", return_value={}),
+            patch.dict(
+                "os.environ",
+                {"AI_PR_REVIEW_DIFF_FILE": str(tmp_path / "diff.txt")},
+                clear=False,
+            ),
+            patch("ai_pr_review.analyzers.bridge.run_analyzers", return_value=[]),
+        ):
+            result = await build_review_runtime(config, provider_factory=lambda: provider)
+
+        assert isinstance(result, SkipPlan)
+        assert result.is_cost_ceiling_skip is True
+        assert result.unreviewed_text_files == ("run.sh",)
 
     @pytest.mark.anyio
     async def test_compute_phase_skip_plan_has_no_findings_or_diff(

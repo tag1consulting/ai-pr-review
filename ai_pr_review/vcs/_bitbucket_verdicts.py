@@ -504,6 +504,21 @@ def _forbidden_context(owners: OwnersLoad | None, min_role: str) -> ForbiddenCon
     return "not-listed"
 
 
+def _reply_for_author_refused(actor: str) -> str:
+    return (
+        f"@{actor} the pull request author cannot clear a finding on their own "
+        "pull request, so this command was not applied. Ask someone else with "
+        "write access to run it."
+    )
+
+
+def _reply_for_author_unreadable(actor: str) -> str:
+    return (
+        f"@{actor} could not read the pull request author right now, so this "
+        "command was not applied. The next review run tries again."
+    )
+
+
 def _reply_for_authority(
     actor: str, check: AuthorityCheck, forbidden: ForbiddenContext = "not-listed"
 ) -> str:
@@ -644,6 +659,8 @@ def apply_pending_verdicts(
     min_role: str,
     feedback_store: FeedbackStore | None = None,
     owners: OwnersLoad | None = None,
+    pr_author_account_id: str | None = None,
+    pr_author_unreadable: bool = False,
 ) -> VerdictPollResult:
     """Poll `comments` (already fetched by the caller, see bitbucket.py's
     `_fetch_comments` cache) for `/ai-pr-review` verdict commands and apply
@@ -771,6 +788,22 @@ def apply_pending_verdicts(
                     "account_id, treating as a failed permission check"
                 )
                 continue
+
+            if not is_feedback:
+                # GitHub refuses a verdict command from the PR author, so the
+                # author cannot clear their own blocker. Bitbucket does the
+                # same, before any role lookup (GHSA-r6qw-75pj-xmjm). An
+                # author that could not be read refuses too, and the comment
+                # stays un-acked so a later run can try again.
+                if pr_author_unreadable:
+                    replies.append(
+                        (comment_id, "author:unreadable", _reply_for_author_unreadable(actor))
+                    )
+                    comment_had_retryable_failure = True
+                    continue
+                if pr_author_account_id is not None and account_id == pr_author_account_id:
+                    replies.append((comment_id, "author:refused", _reply_for_author_refused(actor)))
+                    continue
 
             cached = authority_cache.get(account_id)
             if cached is None:

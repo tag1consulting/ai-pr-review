@@ -56,6 +56,7 @@ jobs:
         with:
           submodules: true
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: ./.github/actions/ai-pr-review
         env:
@@ -75,7 +76,11 @@ The next section shows a 3-job variant. Use it only if your submodule points to 
 
 ## Variant: private fork or mirror
 
-The default `GITHUB_TOKEN` cannot clone a private submodule from another repository. For a private fork or mirror, use a PAT for the submodule checkout. Use a 3-job pattern (`prepare`, `review`, `cleanup-rescan-label`) to isolate that PAT from the job that runs the composite action. This keeps the PAT out of the `.git/config` of the review job, where the action code could read it.
+The default `GITHUB_TOKEN` cannot clone a private submodule from another repository. For a private fork or mirror, use a PAT for the submodule checkout. Use a 3-job pattern (`prepare`, `review`, `cleanup-rescan-label`) to isolate that PAT from the job that runs the composite action.
+
+The `prepare` job checks out with the PAT and `persist-credentials: false`, so the PAT is not written to any git config. It then uploads only the action source, with no `.git` data. The `review` job checks out your repository again with `GITHUB_TOKEN` and puts the action source in place.
+
+> **If you followed an older version of this page, rotate the PAT.** The older workflow uploaded the whole workspace, `.git` included, as an artifact. The submodule git config in that artifact could hold the PAT. Revoke the old `AI_PR_REVIEW_TOKEN`, create a new one, and delete the old `workspace` artifacts from your workflow runs.
 
 Create `.github/workflows/ai-review.yml` in your repository:
 
@@ -98,10 +103,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Job 1: validate config and check out the repo (including the private
-  # submodule) with the PAT. Remove the credentials from .git/config
-  # before the workspace artifact upload, so the PAT does not go
-  # to the review job.
+  # Job 1: validate config and check out the private submodule with the
+  # PAT. persist-credentials: false keeps the PAT out of every git config.
+  # Upload only the action source, with no .git data.
   prepare:
     runs-on: ubuntu-latest
     if: >-
@@ -133,40 +137,51 @@ jobs:
       # AI_PR_REVIEW_TOKEN needs repo scope (or fine-grained read access to
       # your private fork) to clone the private submodule.
       # GITHUB_TOKEN cannot clone private submodules from other repositories.
+      # With persist-credentials: false, actions/checkout uses the PAT only
+      # while this step runs and removes it when the step ends.
       - name: Checkout with submodules
         uses: actions/checkout@v4
         with:
           submodules: true
           token: ${{ secrets.AI_PR_REVIEW_TOKEN }}
           fetch-depth: 0
+          persist-credentials: false
 
-      # actions/checkout writes the PAT into .git/config as a persistent
-      # credential. Remove it before the upload, so the PAT does not
-      # go to the review job in the artifact.
-      - name: Scrub git credentials before artifact upload
-        run: git config --unset-all http.https://github.com/.extraheader || true
+      # Pack only the action source. --exclude=.git leaves out the
+      # submodule's .git file, so no git config goes into the artifact.
+      # A tar file also keeps the file modes.
+      - name: Pack action source
+        run: tar --exclude=.git -cf "$RUNNER_TEMP/action-src.tar" -C .github/actions ai-pr-review
 
-      - name: Upload workspace
+      - name: Upload action source
         uses: actions/upload-artifact@v4
         with:
-          name: workspace
-          path: .
-          include-hidden-files: true
+          name: action-src
+          path: ${{ runner.temp }}/action-src.tar
           retention-days: 1
 
-  # Job 2: run the composite action against the downloaded workspace.
-  # This job does NOT run actions/checkout with the PAT, so the repo-scoped
-  # PAT is never in its git config and the action cannot read it.
+  # Job 2: run the composite action. This job checks out your repository
+  # with GITHUB_TOKEN and never sees the PAT.
   review:
     needs: prepare
     runs-on: ubuntu-latest
     if: github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - name: Download workspace
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download action source
         uses: actions/download-artifact@v4
         with:
-          name: workspace
-          path: .
+          name: action-src
+          path: ${{ runner.temp }}
+
+      - name: Unpack action source
+        run: |
+          mkdir -p .github/actions
+          tar -xf "$RUNNER_TEMP/action-src.tar" -C .github/actions
 
       - uses: ./.github/actions/ai-pr-review
         env:
@@ -209,7 +224,7 @@ jobs:
             || true
 ```
 
-> **Why 3 jobs?** `actions/checkout` with a PAT writes the token into `.git/config` as a persistent credential. Any later step in the same job can read it. Put the checkout in its own job and remove the credentials before the workspace artifact upload. This keeps the PAT out of the job that runs the action code.
+> **Why 3 jobs?** By default, `actions/checkout` keeps the token as a git credential for later steps, and with `submodules: true` it also writes it into each submodule's git config. `persist-credentials: false` stops that. The separate `prepare` job is a second layer: the job that runs the action code never gets the PAT, and the artifact holds only the action source. Do not upload the whole workspace or any `.git` directory. Do not set `include-hidden-files: true` on this upload.
 
 ## Configure secrets and variables
 
