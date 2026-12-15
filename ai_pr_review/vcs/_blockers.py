@@ -310,6 +310,10 @@ def collect_prior_blockers(
         if any(verdicts.get(fp) in CLEARING_VERDICTS for fp in cand.fingerprints):
             continue
         waiver = next((waivers[fp] for fp in sorted(cand.fingerprints) if waivers and fp in waivers), None)
+        # A waiver covers the severity it was recorded at. A finding that is now worse needs a
+        # new decision, and an unknown recorded severity fails closed.
+        if waiver is not None and _RANK.get(cand.severity, 9) < _RANK.get(waiver.severity, 9):
+            waiver = None
         first_fp = sorted(cand.fingerprints)[0] if cand.fingerprints else None
         location = cand.location
         # Path and line only when every fingerprint of the finding agrees. An

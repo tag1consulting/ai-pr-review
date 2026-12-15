@@ -85,3 +85,18 @@ def test_the_other_waivers_keep_suppressing_when_the_finding_recurs() -> None:
 def test_a_waiver_does_not_make_the_state_unknown_or_block_approval_by_itself() -> None:
     only_waived = PriorBlockers(waived=_prior().waived, honored_waivers=_prior().honored_waivers)
     assert only_waived.blocks_approval is False and only_waived.labels() == ()
+
+
+def test_a_waiver_lapses_when_the_finding_is_now_more_severe() -> None:
+    fp = FP
+    for recorded, now, honored in (("High", "Critical", False), ("Critical", "High", True),
+                                   ("High", "High", True), ("", "High", False)):
+        waived: list = []
+        result = collect_prior_blockers(
+            thread_items=[(now, 4, [fp], "api.py:10")],
+            verdicts={}, id_map={fp: 4},
+            waivers={fp: Waiver(fingerprint=fp, actor="a", command="dismiss", severity=recorded)},
+            waived_out=waived,
+        )
+        assert bool(waived) is honored, (recorded, now)
+        assert bool(result) is not honored, (recorded, now)

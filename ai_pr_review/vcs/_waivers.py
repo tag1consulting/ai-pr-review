@@ -68,11 +68,18 @@ class Waiver:
         return self.command == "fixed"
 
 
+_REASON_ALLOWED_RE = re.compile(r"[^A-Za-z0-9 .,;:'\"_/+=@!?%&*~-]+")
+
+
 def clean_reason(text: str) -> str:
-    """One line, no control characters, no markup that could close a marker or comment."""
-    one_line = _CONTROL_RE.sub(" ", text or "").strip()
-    for bad in ("<", ">", "`", "|"):
-        one_line = one_line.replace(bad, "")
+    """One line from a conservative character set.
+
+    The reason is author text that lands in the bot's review body, next to the hidden markers.
+    Brackets, parentheses, ``#``, backticks, pipes and angle brackets are removed, so a reason
+    cannot spell a ``[//]: # (...)`` marker, a link, or markup. Everything else is dropped too.
+    """
+    one_line = _CONTROL_RE.sub(" ", text or "")
+    one_line = _REASON_ALLOWED_RE.sub("", one_line)
     return re.sub(r"\s+", " ", one_line)[:MAX_REASON_CHARS].strip()
 
 
