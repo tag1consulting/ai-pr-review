@@ -31,6 +31,7 @@ GitHub-only: GitLab and Bitbucket have no F-ID / id-map system.
 
 from __future__ import annotations
 
+import html
 import logging
 import os as _os
 import re
@@ -393,7 +394,7 @@ def _plan_author_waiver(
     blocker = next((b for b in blockers if b.finding_id == finding_id), None)
     if blocker is None:
         return None, None
-    cleaned = clean_reason(reason)
+    cleaned = clean_reason(html.unescape(reason))
     problem = reason_problem(blocker.severity, command, cleaned, commit_sha)
     if not problem and not blocker.fingerprint:
         problem = "this finding has no stable fingerprint, so a waiver cannot be recorded"

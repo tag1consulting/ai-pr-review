@@ -171,10 +171,16 @@ def render_notice(prior: PriorBlockers) -> str:
     """
     if not prior.known:
         return UNKNOWN_NOTICE
-    if not prior.blockers:
+    if not prior.blockers and not prior.waived:
         return ""
-    items = ", ".join(f"{b.label} ({b.severity})" for b in prior.blockers)
+    # A waived blocker stays in the scannable list. If its waiver lapses (setting off, role lost,
+    # actor no longer the author), the next run reads it back as a blocker again.
+    listed = [*prior.blockers, *(wb.blocker for wb in prior.waived)]
+    items = ", ".join(f"{b.label} ({b.severity})" for b in listed)
     text = f"{NOTICE_PREFIX} {items}. This review does not approve until each one is cleared."
+    if prior.waived:
+        waived_ids = ", ".join(wb.blocker.label for wb in prior.waived)
+        text += f" The pull request author waived {waived_ids}, which counts as cleared for the check but never for approval."
     if prior.hint:
         text += f" {prior.hint}"
     return text

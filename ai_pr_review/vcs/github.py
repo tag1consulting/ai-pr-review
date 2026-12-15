@@ -1188,17 +1188,28 @@ class GitHubProvider:
             all_threads=all_threads,
             threads_fetch_complete=threads_fetch_complete,
             known_fingerprints=prior_known_fps,
-            waivers=self._carried_waivers(reviews) if canonical is not None else {},
+            waivers=self._carried_waivers(reviews, findings) if canonical is not None else {},
         )
 
-    def _carried_waivers(self, reviews: Sequence[Mapping[str, Any]]) -> dict[str, Waiver]:
-        """Waivers to write into the rebuilt review body. Fail-soft: none on any error."""
+    def _carried_waivers(
+        self, reviews: Sequence[Mapping[str, Any]], findings: Sequence[Finding]
+    ) -> dict[str, Waiver]:
+        """Waivers to write into the rebuilt review body. Fail-soft: none on any error.
+
+        A `fixed` waiver whose finding is posted again this run is dropped here, so the lapse
+        lasts. Without this, the next incremental run would honor the old waiver again.
+        """
+        from ai_pr_review.vcs._finding_ids import fingerprint
         from ai_pr_review.vcs._waivers import merge_waivers
 
         if self.config.author_verdict_role == "none":
             return {}
         try:
-            return merge_waivers(reviews)
+            posted = {fingerprint(f) for f in findings}
+            return {
+                fp: w for fp, w in merge_waivers(reviews).items()
+                if not (w.is_fixed_claim and fp in posted)
+            }
         except Exception as exc:  # noqa: BLE001
             _log.warning("github: could not read earlier waivers, none are carried: %s", exc)
             return {}
@@ -2573,9 +2584,12 @@ class GitHubProvider:
                 "this run: %s", "; ".join(self._errors[errors_before:]),
             )
             return PriorBlockers.unknown()
+        # Only a waiver that still covers an earlier blocker counts. A waiver for a finding that
+        # another user cleared with a verdict, or that is gone, must not hold back an approval.
+        covering = {wb.waiver.fingerprint: wb.waiver for wb in waived}
         return PriorBlockers(
             blockers=blockers, hint=_PRIOR_BLOCKER_HINT,
-            waived=tuple(waived), honored_waivers=honored,
+            waived=tuple(waived), honored_waivers=covering,
         )
 
     def _honored_waivers(self, reviews: Sequence[Mapping[str, Any]]) -> dict[str, Waiver]:

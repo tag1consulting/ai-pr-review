@@ -1023,3 +1023,12 @@ def test_a_later_run_still_sees_the_finding_as_a_blocker_after_the_author_except
     other = _author_world(("admin", "admin"))
     dismiss_by_finding_id(_provider(other.handler), 4, actor="alice", command="dismiss")
     assert blockers(extract_verdicts(other.review_body)) == ()  # another user's verdict clears it
+
+
+def test_a_reason_with_an_apostrophe_is_stored_without_html_entities() -> None:
+    from ai_pr_review.vcs._waivers import extract_waivers
+
+    world = _waiver_world(("admin", "admin"))
+    dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="false-positive",
+                          author_verdict_role="admin", reason="it&#x27;s a stale cache")
+    assert extract_waivers(world.review_body)[world.waiver_fp].reason == "it's a stale cache"

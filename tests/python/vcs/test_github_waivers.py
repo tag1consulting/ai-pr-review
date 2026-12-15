@@ -139,3 +139,40 @@ def test_a_lapsed_waiver_logs_why(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING):
         _provider(srv, "maintain").prior_blocking_findings()
     assert "does not meet author-verdict-role=maintain" in caplog.text
+
+
+def test_a_waiver_covered_by_another_users_verdict_no_longer_counts() -> None:
+    from ai_pr_review.vcs.marker import build_verdicts_marker
+
+    waiver = _waiver()
+    body = (_prior_review_body(body_only=True) + "\n" + build_waivers_marker({waiver.fingerprint: waiver})
+            + "\n" + build_verdicts_marker({waiver.fingerprint: "dismissed"}))
+    srv = _WaiverServer(reviews=[_prior_review(body)], threads=[])
+    pb = _provider(srv, "maintain").prior_blocking_findings()
+    assert pb.blockers == () and pb.waived == ()
+    assert pb.waiver_labels() == ()  # so a later clean run can approve again
+
+
+def test_a_recurred_fixed_waiver_is_not_carried_into_the_next_body() -> None:
+    fixed = Waiver(fingerprint=_fp(_CRIT), actor="maint", command="fixed", severity="Critical",
+                   sha="a" * 40, finding_id=1)
+    srv = _server(fixed)
+    provider = _provider(srv, "maintain")
+    reviews = provider.list_bot_reviews()
+    assert _fp(_CRIT) in provider._carried_waivers(reviews, [])
+    assert _fp(_CRIT) not in provider._carried_waivers(reviews, [_CRIT])
+
+
+def test_a_waived_blocker_stays_scannable_so_a_lapse_restores_it() -> None:
+    from ai_pr_review.vcs._blockers import (
+        PriorBlocker,
+        PriorBlockers,
+        WaivedBlocker,
+        render_notice,
+        scan_body,
+    )
+
+    blocker = PriorBlocker(severity="High", finding_id=3, fingerprint="fp")
+    waiver = Waiver(fingerprint="fp", actor="maint", command="dismiss", severity="High", finding_id=3)
+    notice = render_notice(PriorBlockers(waived=(WaivedBlocker(blocker=blocker, waiver=waiver),)))
+    assert (3, "High") in scan_body(notice)
