@@ -617,6 +617,7 @@ def _run_dismiss_capturing_approve_allowed(monkeypatch, ceiling: str) -> bool:
     def fake_dismiss_by_finding_id(
         provider, finding_id, *, actor, command, approve_allowed=False, commit_sha="",
         author_verdict_role="none",
+        reason="",
     ):
         captured["approve_allowed"] = approve_allowed
         return DismissResult(reply="handled")
@@ -710,6 +711,7 @@ def _run_dismiss_capturing_author_role(monkeypatch, extra_args: list[str], env: 
     def fake_dismiss_by_finding_id(
         provider, finding_id, *, actor, command, approve_allowed=False, commit_sha="",
         author_verdict_role="none",
+        reason="",
     ):
         captured["role"] = author_verdict_role
         return DismissResult(reply="handled", author_exception="admin" if author_verdict_role == "admin" else "")

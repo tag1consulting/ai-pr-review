@@ -1208,9 +1208,9 @@ def _build_github_provider_or_exit(command_label: str) -> GitHubProvider:
     "their own PR (GHSA-w78g-2cr2-mhpm). 'none' (default) keeps the rule. 'maintain' "
     "lets an author with the maintain or admin repository role resolve the review "
     "threads of their own inline findings. 'admin' needs the admin role. An unknown "
-    "value is 'none'. The exception records no verdict and no feedback entry, so "
-    "earlier High and Critical findings stay blockers and the author never gets "
-    "the bot's approval, on this command or on a later run.",
+    "value is 'none'. The exception records an author waiver for a High or Critical "
+    "finding, never a verdict or a feedback entry. The review check can pass, but the "
+    "author never gets the bot's approval, on this command or on a later run.",
 )
 def dismiss(
     finding_id: int | None,
@@ -1298,6 +1298,7 @@ def dismiss(
         approve_allowed=approve_allowed,
         commit_sha=commit_sha,
         author_verdict_role=author_verdict_role,
+        reason=parsed_command.reason if parsed_command is not None else "",
     )
 
     # A genuine miss (UNKNOWN classification, or an INLINE token that could
@@ -1452,9 +1453,9 @@ def dismiss(
     "their own PR (GHSA-w78g-2cr2-mhpm). 'none' (default) keeps the rule. 'maintain' "
     "lets an author with the maintain or admin repository role resolve the review "
     "threads of their own inline findings. 'admin' needs the admin role. An unknown "
-    "value is 'none'. The exception records no verdict and no feedback entry, so "
-    "earlier High and Critical findings stay blockers and the author never gets "
-    "the bot's approval, on this command or on a later run.",
+    "value is 'none'. The exception records an author waiver for a High or Critical "
+    "finding, never a verdict or a feedback entry. The review check can pass, but the "
+    "author never gets the bot's approval, on this command or on a later run.",
 )
 def dismiss_inline(
     parent_comment_id: int,
@@ -1525,6 +1526,7 @@ def dismiss_inline(
         approve_allowed=approve_allowed,
         commit_sha=commit_sha,
         author_verdict_role=author_verdict_role,
+        reason=parsed_command.reason if parsed_command is not None else "",
     )
 
     click.echo(f"::notice::reaction={'done' if result.acted else 'confused'}", err=True)
