@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Pricing row for `gpt-6.3-astra` ($8 input, $0.40 cached input, $40 output per MTok).** Without a row the model priced at zero with no warning, so an `AI_MAX_COST_USD` ceiling could not apply to it. This does not change a default model, and no OpenAI default changes. The model is not verified with the live canary. OpenAI's model page does not state temperature support or the default reasoning effort. `resolve_temperature()` already omits temperature for every `gpt-6*` model.
+
 ## [2.26.0] - 2026-12-10
 
 ### Security
