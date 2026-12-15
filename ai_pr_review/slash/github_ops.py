@@ -333,8 +333,15 @@ class _VerdictCtx:
 
 
 _AUTHOR_EXCEPTION_NOTE = (
-    "\n\n_The pull request author cleared this finding under the `author-verdict-role` "
-    "setting ({setting}). The author still cannot approve their own pull request._"
+    "\n\n_The pull request author ran this under the `author-verdict-role` setting ({setting}). "
+    "No verdict is recorded for the author, so the finding stays an earlier blocker and the bot "
+    "will not approve this pull request. Another user with write access can clear it._"
+)
+
+_AUTHOR_BODY_FINDING_REPLY = (
+    "@{actor} under the `author-verdict-role` setting ({setting}) the pull request author can "
+    "resolve review threads only. **F{finding_id}** is a body-level finding with no thread, so it "
+    "stays open. Another user with write access must run this command."
 )
 
 
@@ -392,13 +399,20 @@ def _verdict_refusal(
 
 
 def _with_author_exception(result: DismissResult, ctx: _VerdictCtx) -> DismissResult:
-    """Mark a result that went through the author exception, and say so in the reply."""
+    """Mark a result that went through the author exception, and say so in the reply.
+
+    The author exception never writes a verdict and never writes a feedback entry. A
+    verdict in the marker clears a blocker on every later run, and a clean later run
+    would then approve the author's own pull request. Without a verdict the finding
+    stays an earlier blocker, as for a thread that someone resolved by hand.
+    """
     if not ctx.author_exception or result.verdict_refused:
         return result
     return replace(
         result,
         reply=result.reply + _AUTHOR_EXCEPTION_NOTE.format(setting=ctx.author_exception),
         author_exception=ctx.author_exception,
+        feedback_eligible=False,
     )
 
 
@@ -1085,9 +1099,22 @@ def _dismiss_by_finding_id(
     refusal = _verdict_refusal(provider, actor, errors_before, author_verdict_role, ctx)
     if refusal is not None:
         return refusal
+    # The author exception records no verdict and never approves (see `_with_author_exception`).
+    author_mode = bool(ctx and ctx.author_exception)
+    if author_mode:
+        approve_allowed = False
 
     if classified.location is FindingLocation.BODY:
         errors.extend(provider._errors[errors_before:])
+        if author_mode:
+            # A body-level finding has no thread to resolve, and a verdict is the only way to
+            # clear it, so the author exception has nothing it may do here.
+            assert ctx is not None
+            reply = _AUTHOR_BODY_FINDING_REPLY.format(
+                actor=actor, setting=ctx.author_exception, finding_id=finding_id
+            )
+            ctx.author_exception = ""
+            return DismissResult(reply=reply, verdict_refused=True, errors=tuple(errors))
         fingerprint = fingerprint_for_finding_id(bodies, finding_id)
         if command == "fixed":
             # No thread exists for a body-level finding, and "fixed" must
@@ -1245,7 +1272,7 @@ def _dismiss_by_finding_id(
     verdict_note = ""
     review_id = _thread_review_id(target_thread)
     if resolved:
-        if not _record_verdict(
+        if not author_mode and not _record_verdict(
             provider,
             reviews,
             target_fp,
@@ -1528,6 +1555,10 @@ def _dismiss_inline_reply(
     refusal = _verdict_refusal(provider, actor, errors_before, author_verdict_role, ctx)
     if refusal is not None:
         return refusal
+    # The author exception records no verdict and never approves (see `_with_author_exception`).
+    author_mode = bool(ctx and ctx.author_exception)
+    if author_mode:
+        approve_allowed = False
 
     thread_id = target_thread.get("id")
     resolved = False
@@ -1589,7 +1620,7 @@ def _dismiss_inline_reply(
             fingerprint = fingerprint_for_finding_id(
                 bodies_for_verdict, int(id_match.group(1))
             )
-            if not _record_verdict(
+            if not author_mode and not _record_verdict(
                 provider,
                 reviews_for_verdict,
                 fingerprint,

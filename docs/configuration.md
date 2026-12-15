@@ -250,23 +250,30 @@ These variables enable optional capabilities that are off by default.
 
 By default the pull request author cannot clear a finding on their own pull request with a verdict command (`dismiss`, `false-positive`, `wont-fix` or `fixed`). A second user with write access must run it. This rule closes GHSA-w78g-2cr2-mhpm, where an author cleared every finding and then received the bot approval.
 
-A repository with one maintainer can never clear a finding under that rule. Set `AI_AUTHOR_VERDICT_ROLE` (the `AI_REVIEW_AUTHOR_VERDICT_ROLE` repository variable in the example workflows) to opt in:
+A repository with one maintainer can never resolve a finding thread under that rule. Set `AI_AUTHOR_VERDICT_ROLE` (the `AI_REVIEW_AUTHOR_VERDICT_ROLE` repository variable in the example workflows) to opt in:
 
-| Value | Who can clear a finding on their own pull request |
+| Value | Who can use the exception on their own pull request |
 |---|---|
 | `none` (default) | Nobody. Another user with write access must run the command. |
 | `maintain` | An author whose repository role is `maintain` or `admin`. |
 | `admin` | An author whose repository role is `admin`. |
 
-What stays the same, whatever the value is:
+**What the exception does:** the author's command resolves the review thread of an inline finding, and the bot dismisses its stale `CHANGES_REQUESTED` review when every thread is resolved. That is all.
 
-- The author never triggers the auto-approve. The approve step has its own author check, and the reply says so.
-- The role is read fresh from the `role_name` field of the collaborator permission API (`permission` maps `maintain` to `write`, so it cannot be used for `maintain`). A custom role never meets the setting, even when it is based on a higher role. An unreadable role, an API error or an unknown setting value refuses the command.
+**What the exception never does:**
+
+- It records no verdict and no feedback-store entry. A verdict clears a blocking finding on every later run, and a later clean run would then approve the author's own pull request. Without a verdict, each earlier High or Critical finding stays a blocker, the bot never approves the pull request, and `AI_FAIL_ON_FINDINGS` keeps its result. Another user with write access can still clear the finding with a verdict.
+- It does not touch a body-level finding. Such a finding has no thread, and a verdict is the only way to clear it, so the bot refuses the command and says why.
+- It never triggers the auto-approve. The approve step has its own author check.
+
+How the role is checked:
+
+- The role is read fresh from the `role_name` field of the collaborator permission API (`permission` maps `maintain` to `write`, so it cannot identify `maintain`). A custom role never meets the setting, even when it is based on a higher role. An unreadable role, an API error or an unknown setting value refuses the command.
 - A refusal names the setting and the role that the API reported. An allowed command says in its reply that the author exception applied, and the job log carries a notice.
 - Another user is not affected, and no role is read for them.
 - GitLab and Bitbucket are not changed. Bitbucket keeps its own author rule.
 
-**Trade-off, stated plainly:** an author who clears the blocking findings on their own pull request can then pass the `review` status check. A repository with a branch rule that requires that check, and an author who can merge, therefore has no independent review. Leave the setting at `none` in a repository under an independent-review control (for example a SOC2 self-merge control).
+**Consequence, stated plainly:** with the exception on, a maintainer author can tidy their threads and dismiss the stale review. They still cannot make the bot approve, and a required `review` check that depends on the bot outcome stays red until another user clears the findings or an admin bypasses the rule. This is deliberate. Leave the setting at `none` in a repository under an independent-review control (for example a SOC2 self-merge control).
 
 A reusable-workflow caller that copied the example workflows passes the new `author-verdict-role` input. Update `slash-commands.yml` to a version that defines it before you copy the line, because an older version rejects an input it does not know.
 

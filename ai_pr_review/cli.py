@@ -1206,9 +1206,11 @@ def _build_github_provider_or_exit(command_label: str) -> GitHubProvider:
     default="none",
     help="Opt-in exception to the rule that the PR author cannot clear a finding on "
     "their own PR (GHSA-w78g-2cr2-mhpm). 'none' (default) keeps the rule. 'maintain' "
-    "lets an author with the maintain or admin repository role clear their own "
-    "findings. 'admin' needs the admin role. An unknown value is 'none'. The author "
-    "never triggers the auto-approve, whatever this value is.",
+    "lets an author with the maintain or admin repository role resolve the review "
+    "threads of their own inline findings. 'admin' needs the admin role. An unknown "
+    "value is 'none'. The exception records no verdict and no feedback entry, so "
+    "earlier High and Critical findings stay blockers and the author never gets "
+    "the bot's approval, on this command or on a later run.",
 )
 def dismiss(
     finding_id: int | None,
@@ -1448,9 +1450,11 @@ def dismiss(
     default="none",
     help="Opt-in exception to the rule that the PR author cannot clear a finding on "
     "their own PR (GHSA-w78g-2cr2-mhpm). 'none' (default) keeps the rule. 'maintain' "
-    "lets an author with the maintain or admin repository role clear their own "
-    "findings. 'admin' needs the admin role. An unknown value is 'none'. The author "
-    "never triggers the auto-approve, whatever this value is.",
+    "lets an author with the maintain or admin repository role resolve the review "
+    "threads of their own inline findings. 'admin' needs the admin role. An unknown "
+    "value is 'none'. The exception records no verdict and no feedback entry, so "
+    "earlier High and Critical findings stay blockers and the author never gets "
+    "the bot's approval, on this command or on a later run.",
 )
 def dismiss_inline(
     parent_comment_id: int,

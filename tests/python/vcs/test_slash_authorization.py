@@ -845,14 +845,21 @@ def test_the_default_setting_never_asks_for_a_role_and_still_refuses_the_author(
 
 @pytest.mark.parametrize(("setting", "role"), [("admin", ("admin", "admin")), ("maintain", ("write", "maintain")),
                                                 ("maintain", ("admin", "admin"))])
-def test_an_author_with_a_role_that_meets_the_setting_can_record_a_verdict(setting: str, role: tuple[str, str]) -> None:
+def test_an_author_with_a_role_that_meets_the_setting_resolves_the_thread_but_records_no_verdict(
+    setting: str, role: tuple[str, str]
+) -> None:
+    """A verdict clears a blocker on every later run, and a later clean run would approve the
+    author's own PR. The author exception therefore records no verdict and no feedback entry."""
     world = _author_world(role)
     result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="false-positive",
                                    author_verdict_role=setting)
     assert result.verdict_refused is False
-    assert len(world.review_puts) == 1 and _FP in world.review_puts[0]
+    assert result.thread_resolved is True and result.acted is True
+    assert world.review_puts == []  # no verdict marker written
+    assert result.feedback_eligible is False
     assert result.author_exception == setting
-    assert "author-verdict-role" in result.reply and "still cannot approve" in result.reply
+    assert "author-verdict-role" in result.reply and "No verdict is recorded" in result.reply
+    assert "will not approve" in result.reply
 
 
 def test_the_author_exception_applies_to_an_inline_reply_too() -> None:
@@ -860,7 +867,9 @@ def test_the_author_exception_applies_to_an_inline_reply_too() -> None:
     result = dismiss_inline_reply(_provider(world.handler), 77, None, actor="bob", command="fixed",
                                   author_verdict_role="admin")
     assert result.verdict_refused is False and result.author_exception == "admin"
-    assert len(world.review_puts) == 1
+    assert result.thread_resolved is True
+    assert world.review_puts == []
+    assert result.feedback_eligible is False
 
 
 @pytest.mark.parametrize(
@@ -918,3 +927,39 @@ def test_another_user_is_not_affected_by_the_setting_and_no_role_is_read() -> No
     assert result.verdict_refused is False and result.author_exception == ""
     assert world.role_requests == []
     assert "author-verdict-role" not in result.reply
+
+
+def test_the_author_exception_cannot_clear_a_body_level_finding() -> None:
+    """A body-level finding has no thread. A verdict is the only way to clear it, so the author may not."""
+    from ai_pr_review.findings.models import Finding
+    from ai_pr_review.vcs._body import format_body_finding
+
+    finding = Finding(severity="high", confidence=80, finding="leak", source="phpcs", file="legacy.py", line=5)
+    review_body = "### Findings not attached to specific lines\n\n" + format_body_finding(finding, finding_id=3) + "\n"
+    world = _World(pr_author="bob", roles={"bob": ("admin", "admin")}, review_body=review_body)
+    result = dismiss_by_finding_id(_provider(world.handler), 3, actor="bob", command="dismiss",
+                                   author_verdict_role="admin")
+    assert result.verdict_refused is True and result.acted is False
+    assert result.author_exception == "" and result.feedback_eligible is False
+    assert world.review_puts == [] and world.dismissals == 0 and world.approvals == []
+    assert "body-level finding" in result.reply and "stays open" in result.reply
+
+
+def test_a_later_run_still_sees_the_finding_as_a_blocker_after_the_author_exception() -> None:
+    """The end state that matters: with no verdict in the marker, the High finding is still a prior blocker,
+    so no later run can approve over it. A verdict from another user does clear it (control)."""
+    from ai_pr_review.vcs._blockers import collect_prior_blockers
+    from ai_pr_review.vcs.marker import extract_verdicts
+
+    world = _author_world(("admin", "admin"))
+    dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="dismiss", author_verdict_role="admin")
+    verdicts = extract_verdicts(world.review_body)
+    assert verdicts == {}
+
+    def blockers(v: dict[str, str]) -> tuple[Any, ...]:
+        return collect_prior_blockers(thread_items=[("High", 4, [_FP], "api.py:10")], verdicts=v, id_map={_FP: 4})
+
+    assert len(blockers(verdicts)) == 1  # the author exception left the High finding blocking
+    other = _author_world(("admin", "admin"))
+    dismiss_by_finding_id(_provider(other.handler), 4, actor="alice", command="dismiss")
+    assert blockers(extract_verdicts(other.review_body)) == ()  # another user's verdict clears it

@@ -220,10 +220,12 @@ on:
           Opt-in exception to the rule that the pull request author cannot clear a
           finding on their own pull request (GHSA-w78g-2cr2-mhpm). 'none' (default)
           keeps the rule. 'maintain' lets an author with the maintain or admin
-          repository role clear their own findings. 'admin' needs the admin role.
-          The author never triggers the auto-approve, whatever this value is.
-          A repository with one maintainer sets it. A repository under an
-          independent-review control (for example SOC2 self-merge) leaves it 'none'.
+          repository role resolve the review threads of their own inline findings.
+          'admin' needs the admin role. The exception records no verdict, so earlier
+          High and Critical findings stay blockers and the bot never approves the
+          author's pull request, whatever this value is. A repository with one
+          maintainer sets it. A repository under an independent-review control
+          (for example SOC2 self-merge) leaves it 'none'.
         type: string
         required: false
         default: 'none'
