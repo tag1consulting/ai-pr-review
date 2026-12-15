@@ -109,7 +109,8 @@ def gate_satisfied(check_runs: list[dict[str, Any]]) -> bool:
 
 
 def _gh_json(*args: str) -> Any:
-    proc = subprocess.run(["gh", "api", *args], capture_output=True, text=True, check=True)  # noqa: S607
+    # A fixed argument list (no shell) that runs the `gh` program from the runner image.
+    proc = subprocess.run(["gh", "api", *args], capture_output=True, text=True, check=True)
     return json.loads(proc.stdout)
 
 
@@ -173,9 +174,11 @@ def cmd_policy_gate() -> int:
             "Run `/ai-pr-review review-full` on it, then queue the pull request again."
         )
     )
-    subprocess.run(  # noqa: S603
+    # A fixed argument list (no shell). Only the repository name, the commit ids and the
+    # summary text vary, and they are passed as separate arguments.
+    subprocess.run(
         [
-            "gh", "api", "-X", "POST", f"repos/{repo}/check-runs",  # noqa: S607
+            "gh", "api", "-X", "POST", f"repos/{repo}/check-runs",
             "-f", f"name={GATE_NAME}",
             "-f", f"head_sha={merge_sha}",
             "-f", "status=completed",

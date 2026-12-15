@@ -115,3 +115,8 @@ def test_mover_passes_event_values_through_env_not_into_the_shell(mover):
 
 def test_mover_has_read_only_default_permissions(mover):
     assert mover["permissions"] == {"contents": "read"}
+
+
+def test_mover_ancestor_guard_uses_the_checked_out_stable_branch(mover):
+    step = next(s for s in mover["jobs"]["decide"]["steps"] if s.get("id") == "decide")
+    assert step["run"].startswith('python3 scripts/move_major_tag.py "$TAG" --stable-ref HEAD')

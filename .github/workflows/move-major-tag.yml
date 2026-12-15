@@ -58,10 +58,9 @@ jobs:
         id: decide
         env:
           TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-        run: |
-          python3 scripts/move_major_tag.py "$TAG" | tee -a "$GITHUB_OUTPUT"
-          grep -q '^origin/stable$' <(git branch -r --list origin/stable --format='%(refname:short)') \
-            || echo "::warning::origin/stable was not found, so no tag can pass the ancestor guard."
+        # HEAD is the checked-out `stable` branch, so the ancestor guard does not
+        # depend on a remote-tracking ref.
+        run: python3 scripts/move_major_tag.py "$TAG" --stable-ref HEAD | tee -a "$GITHUB_OUTPUT"
 
   move:
     name: Move major tag

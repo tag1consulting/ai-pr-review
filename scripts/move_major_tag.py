@@ -62,7 +62,8 @@ def decide(tag: str, all_tags: list[str], is_ancestor_of_stable: bool) -> tuple[
 
 
 def _git(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], capture_output=True, text=True, check=False)  # noqa: S607
+    # A fixed argument list (no shell) that runs the `git` program from the runner image.
+    return subprocess.run(["git", *args], capture_output=True, text=True, check=False)
 
 
 def main(argv: list[str]) -> int:
