@@ -128,14 +128,16 @@ _BUNDLE_URL_PREFIX = "https://github.com/xberg-io/tree-sitter-language-pack/rele
 def _download_bundle(url: str) -> bytes:
     if not url.startswith(_BUNDLE_URL_PREFIX):
         raise ValueError(f"refusing to download from {url}")
-    with urllib.request.urlopen(url, timeout=120) as response:  # noqa: S310 - checked https URL
+    # The URL starts with the fixed https release prefix (checked above), so it cannot be a file: URL.
+    with urllib.request.urlopen(url, timeout=120) as response:
         data: bytes = response.read()
     return data
 
 
 def _untar_zst(data: bytes) -> tarfile.TarFile:
     """Decompress a `.tar.zst` bundle in memory with the `zstd` program. Nothing is executed."""
-    proc = subprocess.run(["zstd", "-dc"], input=data, capture_output=True, check=True)  # noqa: S607
+    # A fixed argument list (no shell) that runs the `zstd` program from the builder image.
+    proc = subprocess.run(["zstd", "-dc"], input=data, capture_output=True, check=True)
     return tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:")
 
 
