@@ -71,7 +71,7 @@ These optional variables can be set in **Settings → Secrets and variables → 
 | `AI_REVIEW_ANALYZER_DIFF_SCOPE` | `cap` | `analyzer-diff-scope` | How out-of-diff native-analyzer findings are handled. `cap` (default): lower them to Low and collapse them under `<details>`. `drop`: remove them entirely. `off`: pass them through unchanged. |
 | `AI_REVIEW_FAIL_ON_FINDINGS` | `false` (action default), `true` in the shipped example workflow | `fail-on-findings` | Exit with code 2 when the review outcome is `REQUEST_CHANGES` or `COMMENT`. Use this as a CI gate, so required status checks block auto-merge until the bot approves. Both the root action and the container action support it (see [CI gate](#ci-gate-fail-on-findings)). To make the review job non-blocking, set the `AI_REVIEW_FAIL_ON_FINDINGS` repo variable to `false`. The `rescan` and `review-full` commands read a separate variable, `AI_REVIEW_SLASH_FAIL_ON_FINDINGS` (default `false`). |
 | `AI_REVIEW_APPROVAL_CEILING` | `approve` | `approval-ceiling` | Caps the strongest review event the bot may post: `approve`, `request-changes`, or `comment`. The example workflows pass it to the review job and to the slash-command jobs. You can set it as an organization-level variable, and every repository that uses the example workflows then inherits it. See [Approval ceiling](#approval-ceiling). |
-| `AI_REVIEW_AUTHOR_VERDICT_ROLE` | `none` | `author-verdict-role` (slash-command workflow) | Opt-in exception that lets the pull request author clear a finding on their own pull request, when the author's repository role is at least `maintain` or `admin`. `none` keeps the rule from GHSA-w78g-2cr2-mhpm. See [Author verdict role](#author-verdict-role). |
+| `AI_REVIEW_AUTHOR_VERDICT_ROLE` | `none` | `author-verdict-role` (slash-command workflow) | Opt-in exception that lets the pull request author waive a finding on their own pull request, when the author's repository role is at least `maintain` or `admin`. The bot never approves while a waiver is in force. `none` keeps the rule from GHSA-w78g-2cr2-mhpm. See [Author verdict role](#author-verdict-role). |
 | `AI_REVIEW_CONTEXT_MAX_QUERIES` | `200` | `context-max-queries` | Cap on ripgrep symbol-lookup queries shared across all agents in a run. Increase this value if logs show `context enrichment: max_queries=N reached`. Both the root action and the container action support it. |
 | `AI_REVIEW_FINDING_BADGES` | `true` | `finding-badges` | Set to `false` to hide the evidence label and score beside each finding. See `AI_FINDING_BADGES`. |
 | `AI_REVIEW_SUPPRESS_WALKTHROUGH` | `false` | `suppress-walkthrough` | Set to `true` to leave the Walkthrough table out of the summary comment. See `AI_SUPPRESS_WALKTHROUGH` below. |
@@ -242,7 +242,7 @@ These variables enable optional capabilities that are off by default.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `AI_APPROVAL_CEILING` | `approve` | Caps the strongest review event this bot can post. `approve` (default): unchanged behavior. `request-changes`: a clean, Low, or Medium outcome posts `COMMENT` instead of `APPROVE`. A `Critical` or `High` outcome still posts `REQUEST_CHANGES`. `comment`: every outcome posts `COMMENT`. The bot then never sets a formal review state (approve or block), and a human makes every merge decision. A value other than `approve` also disables the `/ai-pr-review dismiss` auto-approve-on-dismiss escalation (issue #590). |
-| `AI_AUTHOR_VERDICT_ROLE` | `none` | Opt-in exception to the rule that the pull request author cannot clear a finding on their own pull request with `dismiss`, `false-positive`, `wont-fix` or `fixed` (GHSA-w78g-2cr2-mhpm). `none`: the rule stays. `maintain`: an author whose repository role is `maintain` or `admin` can clear their own findings. `admin`: only the `admin` role. Any other value counts as `none`. The role comes from the `role_name` field of the collaborator permission API. A custom role and any API error refuse. This setting never lets the author trigger the auto-approve. See [Author verdict role](#author-verdict-role). |
+| `AI_AUTHOR_VERDICT_ROLE` | `none` | Opt-in exception to the rule that the pull request author cannot clear a finding on their own pull request (GHSA-w78g-2cr2-mhpm). `none`: the rule stays. `maintain`: an author whose repository role is `maintain` or `admin` can waive their own findings. `admin`: only the `admin` role. Any other value counts as `none`. The role comes from the `role_name` field of the collaborator permission API. A waiver can make the `review` check pass, but the bot never approves while a waiver is in force. See [Author verdict role](#author-verdict-role). |
 
 `AI_APPROVAL_CEILING` and `AI_FAIL_ON_FINDINGS` are independent. The exit code always reflects the severity verdict of the classifier and never the posted event. A clean PR exits `0` and a PR with a Critical or High finding exits `2`, whatever the ceiling is. Only what the bot *posts* to the PR changes.
 
@@ -250,33 +250,39 @@ These variables enable optional capabilities that are off by default.
 
 By default the pull request author cannot clear a finding on their own pull request with a verdict command (`dismiss`, `false-positive`, `wont-fix` or `fixed`). A second user with write access must run it. This rule closes GHSA-w78g-2cr2-mhpm, where an author cleared every finding and then received the bot approval.
 
-A repository with one maintainer can never resolve a finding thread under that rule. Set `AI_AUTHOR_VERDICT_ROLE` (the `AI_REVIEW_AUTHOR_VERDICT_ROLE` repository variable in the example workflows) to opt in:
+A repository with one maintainer can never clear a false positive under that rule. Set `AI_AUTHOR_VERDICT_ROLE` (the `AI_REVIEW_AUTHOR_VERDICT_ROLE` repository variable in the example workflows) to opt in. The setting must reach both the review run (the `author-verdict-role` action input) and the slash-command workflow.
 
-| Value | Who can use the exception on their own pull request |
+| Value | Who can waive findings on their own pull request |
 |---|---|
 | `none` (default) | Nobody. Another user with write access must run the command. |
 | `maintain` | An author whose repository role is `maintain` or `admin`. |
 | `admin` | An author whose repository role is `admin`. |
 
-**What the exception does:** the author's command resolves the review thread of an inline finding, and the bot dismisses its stale `CHANGES_REQUESTED` review when every thread is resolved. That is all.
+**The invariant:** the bot approval is never produced by something the pull request author wrote. The author may waive findings, and the bot then posts `COMMENT`. It never posts `APPROVE` while a waiver is in force.
 
-**What the exception never does:**
+**How a waiver works:**
 
-- It records no verdict and no feedback-store entry. A verdict clears a blocking finding on every later run, and a later clean run would then approve the author's own pull request. Without a verdict, each earlier High or Critical finding stays a blocker, the bot never approves the pull request, and `AI_FAIL_ON_FINDINGS` keeps its result. Another user with write access can still clear the finding with a verdict.
-- It does not touch a body-level finding. Such a finding has no thread, and a verdict is the only way to clear it, so the bot refuses the command and says why.
-- It never triggers the auto-approve. The approve step has its own author check.
+- A real fix needs nothing new. Push the fix and the next review clears the finding. A waiver is for a false positive or a finding you accept.
+- When the author meets the role, each of the four commands records an author waiver for a blocking (High or Critical) finding. It works on inline findings and on body-level findings. The waiver is stored in the review body, keyed by the finding fingerprint, so it lasts across pushes.
+- A High or Critical waiver needs a written reason, for example `/ai-pr-review false-positive F3 the lock file is part of this PR`. For `fixed` the reason is the full 40-character commit SHA. A command without it is refused and the reply says why.
+- A finding that does not block (Medium or Low) needs no waiver. The command resolves its thread and records nothing.
+- While a waiver is in force, the bot does not count the finding as a blocker. The `review` check can pass, the stale `CHANGES_REQUESTED` review is dismissed, and the review body lists each waiver with its actor and reason.
+- A waiver does not cover a finding that is now more severe than when it was waived. The finding blocks again.
+- A `fixed` waiver is a claim about the code. If the same finding is reported again unchanged, the waiver stops counting and the finding blocks again. The other three commands keep suppressing the finding.
+- A verdict from another user with write access replaces the waiver. The bot can approve again only when no other waiver remains.
+
+**When a waiver lapses.** Each run checks every waiver again. A waiver counts only while the setting is on, its actor is the current pull request author, and the actor's repository role still meets the setting. Any failure to read the author or the role means the waiver does not count, and the finding blocks again.
 
 How the role is checked:
 
-- The role is read fresh from the `role_name` field of the collaborator permission API (`permission` maps `maintain` to `write`, so it cannot identify `maintain`). A custom role never meets the setting, even when it is based on a higher role. An unreadable role, an API error or an unknown setting value refuses the command.
+- The role is read fresh from the `role_name` field of the collaborator permission API (`permission` maps `maintain` to `write`, so it cannot identify `maintain`). A custom role never meets the setting, even when it is based on a higher role. An unreadable role, an API error or an unknown setting value counts as `none`.
 - A refusal names the setting and the role that the API reported. An allowed command says in its reply that the author exception applied, and the job log carries a notice.
 - Another user is not affected, and no role is read for them.
 - GitLab and Bitbucket are not changed. Bitbucket keeps its own author rule.
 
-**Consequence, stated plainly:** with the exception on, a maintainer author can tidy their threads and dismiss the stale review. They still cannot make the bot approve, and a required `review` check that depends on the bot outcome stays red until another user clears the findings or an admin bypasses the rule. This is deliberate. Leave the setting at `none` in a repository under an independent-review control (for example a SOC2 self-merge control).
+**Consequence, stated plainly:** with the setting on, a maintainer author can pass the `review` check, but the bot never approves their pull request. A ruleset that requires an approving review still needs another reviewer or an admin bypass. A repository under an independent-review control (for example a SOC2 self-merge control) must leave the setting at `none`.
 
-A reusable-workflow caller that copied the example workflows passes the new `author-verdict-role` input. Update `slash-commands.yml` to a version that defines it before you copy the line, because an older version rejects an input it does not know.
-
+A reusable-workflow caller that copied the example workflows passes the `author-verdict-role` input. Update `slash-commands.yml` to a version that defines it before you copy the line, because an older version rejects an input it does not know.
 
 GitLab never posts a real approval state. On GitLab a ceiling other than `approve` changes only the rendered review text. On Bitbucket, the same capped outcome also drives the real approve and request-changes calls that `_set_review_state` makes (see `AI_BITBUCKET_REVIEW_STATE` below). Thus the ceiling caps those calls too.
 
