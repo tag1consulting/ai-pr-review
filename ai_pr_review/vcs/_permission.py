@@ -76,3 +76,67 @@ def fetch_permission(client: _Client, owner: str, repo: str, login: str) -> str:
 def has_write_permission(client: _Client, owner: str, repo: str, login: str) -> bool:
     """True only when the API confirms write access or higher for *login*."""
     return grants_write(fetch_permission(client, owner, repo, login))
+
+
+# --- Author verdict exception (opt-in) ---------------------------------------------------------
+#
+# The PR author cannot clear a finding on their own PR (GHSA-w78g-2cr2-mhpm). A repository with
+# one maintainer can opt in to an exception through ``AI_AUTHOR_VERDICT_ROLE``. The setting is a
+# minimum role. It never lets the author approve their own PR, because the approve step has its
+# own author check.
+
+AUTHOR_VERDICT_ROLES = ("none", "maintain", "admin")
+
+
+def normalize_author_verdict_role(value: str) -> str:
+    """The setting in canonical form. Anything that is not a known value is ``none`` (fail closed)."""
+    cleaned = (value or "").strip().lower()
+    return cleaned if cleaned in AUTHOR_VERDICT_ROLES else "none"
+
+
+def fetch_role(client: _Client, owner: str, repo: str, login: str) -> tuple[str, str]:
+    """The ``(permission, role_name)`` pair for *login* on ``owner/repo``, both lowercased.
+
+    ``permission`` is the legacy base role. GitHub maps ``maintain`` to ``write`` there, so the
+    ``maintain`` role shows only in ``role_name``. Returns ``("", "")`` when either value is
+    unknown for any reason, and the caller treats that as no role.
+    """
+    if not is_valid_login(login):
+        logger.warning("role check: refused a login that is not a valid GitHub login")
+        return "", ""
+    try:
+        resp = client.request("GET", f"/repos/{owner}/{repo}/collaborators/{login}/permission")
+    except httpx.HTTPError as exc:
+        logger.warning("role check for %s failed: %s", login, type(exc).__name__)
+        return "", ""
+    if resp.status_code >= 400:
+        logger.warning("role check for %s: HTTP %d", login, resp.status_code)
+        return "", ""
+    try:
+        data = resp.json()
+    except ValueError:
+        logger.warning("role check for %s: the response is not JSON", login)
+        return "", ""
+    if not isinstance(data, dict):
+        return "", ""
+    permission, role_name = data.get("permission"), data.get("role_name")
+    return (
+        permission.strip().lower() if isinstance(permission, str) else "",
+        role_name.strip().lower() if isinstance(role_name, str) else "",
+    )
+
+
+def author_verdict_role_allows(setting: str, permission: str, role_name: str) -> bool:
+    """True when the role meets the ``AI_AUTHOR_VERDICT_ROLE`` setting.
+
+    ``admin`` needs the admin role. ``maintain`` needs the maintain or admin role. A custom
+    role never meets either setting, even when it is based on a higher role, so the check
+    fails closed. An unknown or empty value is no role.
+    """
+    setting = normalize_author_verdict_role(setting)
+    if setting == "none":
+        return False
+    is_admin = permission == "admin" or role_name == "admin"
+    if setting == "admin":
+        return is_admin
+    return is_admin or role_name == "maintain"

@@ -36,7 +36,7 @@ import os as _os
 import re
 import sys as _sys
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final
 
 import httpx
@@ -53,6 +53,7 @@ from ai_pr_review.slash.github_orchestration import (
     parse_inline_comment_header,
 )
 from ai_pr_review.vcs._finding_ids import _ID_RE, fingerprint_for_finding_id
+from ai_pr_review.vcs._permission import author_verdict_role_allows, normalize_author_verdict_role
 from ai_pr_review.vcs._stale import is_owned_by_us
 from ai_pr_review.vcs._thread import (
     count_unresolved_owned_threads,
@@ -146,6 +147,9 @@ class DismissResult:
     # author (or the author could not be read). Nothing was changed, and
     # `feedback_eligible` stays False.
     verdict_refused: bool = False
+    # The `AI_AUTHOR_VERDICT_ROLE` setting ("maintain" or "admin") when the actor is the pull
+    # request author and the author exception let the command through. Empty otherwise.
+    author_exception: str = ""
     # Judge-pass state for the feedback-store entry's `extras` (judge-verdict
     # instrumentation, #841): read back from the inline comment's own
     # metadata marker (`vcs.marker.extract_inline_meta`) for an INLINE
@@ -321,7 +325,26 @@ _UNSAVED_VERDICT_NOTE = (
 )
 
 
-def _verdict_refusal(provider: GitHubProvider, actor: str, errors_before: int) -> DismissResult | None:
+@dataclass
+class _VerdictCtx:
+    """Carries the author exception from `_verdict_refusal` up to the public entry point."""
+
+    author_exception: str = ""
+
+
+_AUTHOR_EXCEPTION_NOTE = (
+    "\n\n_The pull request author cleared this finding under the `author-verdict-role` "
+    "setting ({setting}). The author still cannot approve their own pull request._"
+)
+
+
+def _verdict_refusal(
+    provider: GitHubProvider,
+    actor: str,
+    errors_before: int,
+    author_verdict_role: str = "none",
+    ctx: _VerdictCtx | None = None,
+) -> DismissResult | None:
     """A refusal result when the actor may not write a verdict, else `None`.
 
     A verdict in the review marker clears a blocking finding on every later run
@@ -330,14 +353,33 @@ def _verdict_refusal(provider: GitHubProvider, actor: str, errors_before: int) -
     their own pull request, and an unreadable author fails closed. Nothing changes:
     no thread is resolved, no review is dismissed, no verdict and no feedback entry
     is written.
+
+    Opt-in exception: when `author_verdict_role` is `maintain` or `admin` and the author's
+    repository role meets it (the collaborator API `role_name`, see `vcs/_permission.py`),
+    the command may go on. The role is read fresh. A custom role, an unreadable role and
+    any API error all refuse. The exception never reaches the approve step, which has its
+    own author check.
     """
     author = provider.get_pr_author()
     if author is not None and actor.casefold() != author.casefold():
         return None
+    setting = normalize_author_verdict_role(author_verdict_role)
     if author is None:
         reply = (
             f"@{actor} could not read the pull request author right now, so nothing was "
             "changed. Run the command again."
+        )
+    elif setting != "none":
+        permission, role_name = provider.get_collaborator_role(actor)
+        if author_verdict_role_allows(setting, permission, role_name):
+            if ctx is not None:
+                ctx.author_exception = setting
+            return None
+        reply = (
+            f"@{actor} the pull request author cannot clear a finding on their own pull "
+            f"request unless their repository role meets the `author-verdict-role` setting "
+            f"({setting}). Your role is `{role_name or permission or 'unknown'}`, so nothing "
+            "was changed. Another user with write access must run this command."
         )
     else:
         reply = (
@@ -346,6 +388,17 @@ def _verdict_refusal(provider: GitHubProvider, actor: str, errors_before: int) -
         )
     return DismissResult(
         reply=reply, verdict_refused=True, errors=tuple(provider._errors[errors_before:])
+    )
+
+
+def _with_author_exception(result: DismissResult, ctx: _VerdictCtx) -> DismissResult:
+    """Mark a result that went through the author exception, and say so in the reply."""
+    if not ctx.author_exception or result.verdict_refused:
+        return result
+    return replace(
+        result,
+        reply=result.reply + _AUTHOR_EXCEPTION_NOTE.format(setting=ctx.author_exception),
+        author_exception=ctx.author_exception,
     )
 
 
@@ -953,6 +1006,33 @@ def dismiss_by_finding_id(
     command: str,
     approve_allowed: bool = False,
     commit_sha: str = "",
+    author_verdict_role: str = "none",
+) -> DismissResult:
+    """`_dismiss_by_finding_id` plus the opt-in author exception (see `_verdict_refusal`)."""
+    ctx = _VerdictCtx()
+    result = _dismiss_by_finding_id(
+        provider,
+        finding_id,
+        actor=actor,
+        command=command,
+        approve_allowed=approve_allowed,
+        commit_sha=commit_sha,
+        author_verdict_role=author_verdict_role,
+        ctx=ctx,
+    )
+    return _with_author_exception(result, ctx)
+
+
+def _dismiss_by_finding_id(
+    provider: GitHubProvider,
+    finding_id: int,
+    *,
+    actor: str,
+    command: str,
+    approve_allowed: bool = False,
+    commit_sha: str = "",
+    author_verdict_role: str = "none",
+    ctx: _VerdictCtx | None = None,
 ) -> DismissResult:
     """Handle `/ai-pr-review dismiss|false-positive|wont-fix|fixed F<n>` from
     a top-level PR comment (no parent review comment to reply to).
@@ -1002,7 +1082,7 @@ def dismiss_by_finding_id(
             errors=tuple(errors),
         )
 
-    refusal = _verdict_refusal(provider, actor, errors_before)
+    refusal = _verdict_refusal(provider, actor, errors_before, author_verdict_role, ctx)
     if refusal is not None:
         return refusal
 
@@ -1366,6 +1446,35 @@ def dismiss_inline_reply(
     command: str,
     approve_allowed: bool = False,
     commit_sha: str = "",
+    author_verdict_role: str = "none",
+) -> DismissResult:
+    """`_dismiss_inline_reply` plus the opt-in author exception (see `_verdict_refusal`)."""
+    ctx = _VerdictCtx()
+    result = _dismiss_inline_reply(
+        provider,
+        parent_comment_id,
+        review_id,
+        actor=actor,
+        command=command,
+        approve_allowed=approve_allowed,
+        commit_sha=commit_sha,
+        author_verdict_role=author_verdict_role,
+        ctx=ctx,
+    )
+    return _with_author_exception(result, ctx)
+
+
+def _dismiss_inline_reply(
+    provider: GitHubProvider,
+    parent_comment_id: int,
+    review_id: int | None,
+    *,
+    actor: str,
+    command: str,
+    approve_allowed: bool = False,
+    commit_sha: str = "",
+    author_verdict_role: str = "none",
+    ctx: _VerdictCtx | None = None,
 ) -> DismissResult:
     """Handle `/ai-pr-review dismiss|false-positive|wont-fix|fixed` posted as
     a reply to an inline review comment (`pull_request_review_comment` event).
@@ -1416,7 +1525,7 @@ def dismiss_inline_reply(
             errors=tuple(errors),
         )
 
-    refusal = _verdict_refusal(provider, actor, errors_before)
+    refusal = _verdict_refusal(provider, actor, errors_before, author_verdict_role, ctx)
     if refusal is not None:
         return refusal
 

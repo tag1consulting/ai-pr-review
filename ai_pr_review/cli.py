@@ -1200,6 +1200,16 @@ def _build_github_provider_or_exit(command_label: str) -> GitHubProvider:
     "escalation (--approve-allowed) regardless of that flag's own value --"
     " a real APPROVED review is exactly what a non-default ceiling forbids.",
 )
+@click.option(
+    "--author-verdict-role",
+    envvar="AI_AUTHOR_VERDICT_ROLE",
+    default="none",
+    help="Opt-in exception to the rule that the PR author cannot clear a finding on "
+    "their own PR (GHSA-w78g-2cr2-mhpm). 'none' (default) keeps the rule. 'maintain' "
+    "lets an author with the maintain or admin repository role clear their own "
+    "findings. 'admin' needs the admin role. An unknown value is 'none'. The author "
+    "never triggers the auto-approve, whatever this value is.",
+)
 def dismiss(
     finding_id: int | None,
     actor: str,
@@ -1210,6 +1220,7 @@ def dismiss(
     approve_allowed: bool,
     feedback_write_allowed: bool,
     approval_ceiling: str,
+    author_verdict_role: str,
 ) -> None:
     """Handle `/ai-pr-review dismiss|false-positive|wont-fix|fixed [F<n>]`
     posted as a top-level PR comment.
@@ -1284,6 +1295,7 @@ def dismiss(
         command=command_name,
         approve_allowed=approve_allowed,
         commit_sha=commit_sha,
+        author_verdict_role=author_verdict_role,
     )
 
     # A genuine miss (UNKNOWN classification, or an INLINE token that could
@@ -1293,6 +1305,12 @@ def dismiss(
     # finding and would otherwise make a successful command look identical to
     # a miss only by coincidence of which fields happen to be non-empty.
     click.echo(f"::notice::reaction={'done' if result.acted else 'confused'}", err=True)
+    if result.author_exception:
+        click.echo(
+            f"::notice::dismiss: the PR author cleared a finding under "
+            f"author-verdict-role={result.author_exception}.",
+            err=True,
+        )
     if result.verdict_refused:
         # Same "confused" reaction as a miss (the workflow reads only done and
         # confused), so the run log is where a refusal differs from a miss.
@@ -1424,6 +1442,16 @@ def dismiss(
     "escalation (--approve-allowed) regardless of that flag's own value --"
     " a real APPROVED review is exactly what a non-default ceiling forbids.",
 )
+@click.option(
+    "--author-verdict-role",
+    envvar="AI_AUTHOR_VERDICT_ROLE",
+    default="none",
+    help="Opt-in exception to the rule that the PR author cannot clear a finding on "
+    "their own PR (GHSA-w78g-2cr2-mhpm). 'none' (default) keeps the rule. 'maintain' "
+    "lets an author with the maintain or admin repository role clear their own "
+    "findings. 'admin' needs the admin role. An unknown value is 'none'. The author "
+    "never triggers the auto-approve, whatever this value is.",
+)
 def dismiss_inline(
     parent_comment_id: int,
     review_id: int | None,
@@ -1435,6 +1463,7 @@ def dismiss_inline(
     enable_feedback_loop: bool,
     feedback_write_allowed: bool,
     approval_ceiling: str,
+    author_verdict_role: str,
 ) -> None:
     """Handle `/ai-pr-review dismiss|false-positive|wont-fix|fixed` posted as
     a reply to an inline review comment (`pull_request_review_comment` event).
@@ -1491,9 +1520,16 @@ def dismiss_inline(
         command=command_name,
         approve_allowed=approve_allowed,
         commit_sha=commit_sha,
+        author_verdict_role=author_verdict_role,
     )
 
     click.echo(f"::notice::reaction={'done' if result.acted else 'confused'}", err=True)
+    if result.author_exception:
+        click.echo(
+            f"::notice::dismiss-inline: the PR author cleared a finding under "
+            f"author-verdict-role={result.author_exception}.",
+            err=True,
+        )
     if result.verdict_refused:
         click.echo(
             "::notice::dismiss-inline: refused, the PR author cannot clear a finding "

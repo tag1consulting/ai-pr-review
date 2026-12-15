@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Opt-in author verdict role: `AI_AUTHOR_VERDICT_ROLE` (`author-verdict-role` in the reusable workflow, `AI_REVIEW_AUTHOR_VERDICT_ROLE` in the example workflows).** Since 2.26.0 (GHSA-w78g-2cr2-mhpm) the pull request author cannot clear a finding on their own pull request, so a repository with one maintainer could never clear a finding. The new setting is `none` by default, which keeps the rule. `maintain` lets an author whose repository role is `maintain` or `admin` run `dismiss`, `false-positive`, `wont-fix` and `fixed` on their own pull request. `admin` needs the `admin` role. The role is read from the `role_name` field of the collaborator permission API. A custom role, an unreadable role and any API error refuse. The author never triggers the auto-approve, because the approve step has its own author check. The reply and the job log say when the exception applied. GitHub only. **Behavior option, default unchanged.** An author who clears the blocking findings can pass the `review` check, so leave it `none` where an independent-review control applies. Callers that copy the new example line need a `slash-commands.yml` version that defines the input.
+
 ## [2.26.0] - 2026-12-10
 
 ### Security

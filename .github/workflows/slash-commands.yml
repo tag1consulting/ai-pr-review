@@ -215,6 +215,18 @@ on:
         type: string
         required: false
         default: 'compact'
+      author-verdict-role:
+        description: >
+          Opt-in exception to the rule that the pull request author cannot clear a
+          finding on their own pull request (GHSA-w78g-2cr2-mhpm). 'none' (default)
+          keeps the rule. 'maintain' lets an author with the maintain or admin
+          repository role clear their own findings. 'admin' needs the admin role.
+          The author never triggers the auto-approve, whatever this value is.
+          A repository with one maintainer sets it. A repository under an
+          independent-review control (for example SOC2 self-merge) leaves it 'none'.
+        type: string
+        required: false
+        default: 'none'
       approval-ceiling:
         description: >
           Caps the strongest review event the bot may post (issue #858).
@@ -1030,6 +1042,9 @@ jobs:
           SLASH_ACTOR: ${{ inputs.actor-login }}
           SLASH_PR_NUMBER: ${{ inputs.pr-number || inputs.issue-number }}
           AI_FEEDBACK_LOOP: ${{ inputs.enable-feedback-loop }}
+          # Opt-in author exception. The engine reads the actor's role from the
+          # collaborator permission API. It never lets the author approve.
+          AI_AUTHOR_VERDICT_ROLE: ${{ inputs.author-verdict-role }}
           # Issue #769: this job is now the sole writer for the whole verdict
           # family (dismiss/false-positive/wont-fix), including BODY and
           # INLINE F-ids named on a top-level comment -- so it needs its own
@@ -1317,6 +1332,8 @@ jobs:
           # forwarded explicitly so a non-default ceiling also suppresses
           # this job's own auto-approve escalation.
           AI_APPROVAL_CEILING: ${{ inputs.approval-ceiling }}
+          # Opt-in author exception, same as the dismiss step above.
+          AI_AUTHOR_VERDICT_ROLE: ${{ inputs.author-verdict-role }}
           GITHUB_REPOSITORY: ${{ inputs.repository }}
           # GH_TOKEN (PAT) is reserved by the engine for resolveReviewThread
           # only (#734); GITHUB_TOKEN below is what every other write in

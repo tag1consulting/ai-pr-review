@@ -103,10 +103,16 @@ class _World:
     """One open CHANGES_REQUESTED bot review (41) on SHA_REVIEWED with one unresolved thread."""
 
     def __init__(self, *, pr_author: str = "bob", pr_status: int = 200, review_commit: Any = SHA_REVIEWED,
+                 roles: dict[str, tuple[str, str]] | None = None, role_status: int = 200,
                  head_sha: str = SHA_REVIEWED, body: str = f"x\n{INLINE_MARKER}", review_body: str | None = None,
                  review_put_status: int = 200, fail_threads_page2: bool = False,
                  fail_reviews_page2: bool = False) -> None:
         self.state = "CHANGES_REQUESTED"
+        # login -> (permission, role_name) for the collaborator permission API. None means the
+        # endpoint must not be called at all.
+        self.roles = roles
+        self.role_status = role_status
+        self.role_requests: list[str] = []
         self.pr_author = pr_author
         self.pr_status = pr_status
         self.review_commit = review_commit
@@ -126,6 +132,14 @@ class _World:
 
     def handler(self, req: httpx.Request) -> httpx.Response:
         url = str(req.url)
+        if req.method == "GET" and "/collaborators/" in req.url.path:
+            self.role_requests.append(req.url.path)
+            assert self.roles is not None, "the role endpoint must not be called"
+            if self.role_status >= 400:
+                return httpx.Response(self.role_status, text="nope")
+            login = req.url.path.split("/")[-2]
+            permission, role_name = self.roles.get(login, ("none", "none"))
+            return httpx.Response(200, json={"permission": permission, "role_name": role_name})
         if req.method == "GET" and req.url.path == "/repos/o/r/pulls/1":
             if self.pr_status >= 400:
                 return httpx.Response(self.pr_status, text="nope")
@@ -755,3 +769,152 @@ def test_a_body_level_verdict_dismisses_nothing_while_an_inline_high_is_open() -
     world = _TwoReviews(body_level_second=True)
     dismiss_by_finding_id(_provider(world.handler), 5, actor="alice", command="dismiss", approve_allowed=False)
     assert world.states == {41: "CHANGES_REQUESTED", 42: "CHANGES_REQUESTED"}
+
+
+# --- the opt-in author exception (AI_AUTHOR_VERDICT_ROLE) ---------------------------------------
+
+from ai_pr_review.vcs._permission import (  # noqa: E402
+    author_verdict_role_allows,
+    fetch_role,
+    normalize_author_verdict_role,
+)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("none", "none"), ("maintain", "maintain"), ("admin", "admin"), (" Admin ", "admin"), ("MAINTAIN", "maintain"),
+     ("write", "none"), ("true", "none"), ("", "none"), ("owner", "none")],
+)
+def test_the_setting_is_normalized_and_an_unknown_value_is_none(value: str, expected: str) -> None:
+    assert normalize_author_verdict_role(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("setting", "permission", "role_name", "allowed"),
+    [
+        ("none", "admin", "admin", False),
+        ("admin", "admin", "admin", True),
+        ("admin", "write", "maintain", False),
+        ("admin", "write", "write", False),
+        ("maintain", "admin", "admin", True),
+        ("maintain", "write", "maintain", True),
+        ("maintain", "write", "write", False),
+        ("maintain", "read", "triage", False),
+        ("maintain", "write", "release-manager", False),  # a custom role fails closed
+        ("maintain", "", "", False),
+        ("garbage", "admin", "admin", False),
+    ],
+)
+def test_the_role_matrix(setting: str, permission: str, role_name: str, allowed: bool) -> None:
+    assert author_verdict_role_allows(setting, permission, role_name) is allowed
+
+
+def test_fetch_role_reads_permission_and_role_name_lowercased() -> None:
+    prov = _provider(_perm_handler(httpx.Response(200, json={"permission": "WRITE", "role_name": "Maintain"})))
+    assert fetch_role(prov.client, "o", "r", "alice") == ("write", "maintain")
+
+
+@pytest.mark.parametrize(
+    "response",
+    [httpx.Response(404), httpx.Response(500), httpx.Response(200, text="not json"),
+     httpx.Response(200, json=["x"]), httpx.Response(200, json={}), httpx.ConnectError("down")],
+)
+def test_fetch_role_fails_closed(response: httpx.Response | Exception) -> None:
+    prov = _provider(_perm_handler(response))
+    assert fetch_role(prov.client, "o", "r", "alice") == ("", "")
+
+
+def test_fetch_role_makes_no_request_for_an_invalid_login() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request for an invalid login")
+
+    assert fetch_role(_provider(handler).client, "o", "r", "../evil") == ("", "")
+
+
+def _author_world(role: tuple[str, str] | None, **kwargs: Any) -> _World:
+    roles = None if role is None else {"bob": role}
+    return _World(pr_author="bob", body=_VERDICT_BODY, roles=roles, **kwargs)
+
+
+def test_the_default_setting_never_asks_for_a_role_and_still_refuses_the_author() -> None:
+    world = _author_world(None)  # the role endpoint would raise
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="dismiss")
+    assert result.verdict_refused is True and world.review_puts == [] and world.role_requests == []
+    assert "cannot clear a finding on their own pull request, so nothing was changed" in result.reply
+
+
+@pytest.mark.parametrize(("setting", "role"), [("admin", ("admin", "admin")), ("maintain", ("write", "maintain")),
+                                                ("maintain", ("admin", "admin"))])
+def test_an_author_with_a_role_that_meets_the_setting_can_record_a_verdict(setting: str, role: tuple[str, str]) -> None:
+    world = _author_world(role)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="false-positive",
+                                   author_verdict_role=setting)
+    assert result.verdict_refused is False
+    assert len(world.review_puts) == 1 and _FP in world.review_puts[0]
+    assert result.author_exception == setting
+    assert "author-verdict-role" in result.reply and "still cannot approve" in result.reply
+
+
+def test_the_author_exception_applies_to_an_inline_reply_too() -> None:
+    world = _author_world(("admin", "admin"))
+    result = dismiss_inline_reply(_provider(world.handler), 77, None, actor="bob", command="fixed",
+                                  author_verdict_role="admin")
+    assert result.verdict_refused is False and result.author_exception == "admin"
+    assert len(world.review_puts) == 1
+
+
+@pytest.mark.parametrize(
+    ("setting", "role", "shown"),
+    [("admin", ("write", "maintain"), "maintain"), ("maintain", ("write", "write"), "write"),
+     ("maintain", ("write", "release-manager"), "release-manager"), ("admin", ("read", "read"), "read"),
+     ("maintain", ("none", "none"), "none")],
+)
+def test_an_author_whose_role_is_too_low_is_refused_and_told_why(setting: str, role: tuple[str, str], shown: str) -> None:
+    world = _author_world(role)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="dismiss",
+                                   author_verdict_role=setting)
+    assert result.verdict_refused is True and result.author_exception == ""
+    assert world.review_puts == [] and world.dismissals == 0
+    assert f"({setting})" in result.reply and f"`{shown}`" in result.reply
+
+
+def test_an_unreadable_role_refuses_the_author() -> None:
+    world = _author_world(("admin", "admin"), role_status=500)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="dismiss",
+                                   author_verdict_role="admin")
+    assert result.verdict_refused is True and world.review_puts == []
+    assert "`unknown`" in result.reply
+
+
+def test_an_unknown_setting_value_keeps_the_rule() -> None:
+    world = _author_world(None)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="dismiss",
+                                   author_verdict_role="true")
+    assert result.verdict_refused is True and world.role_requests == []
+
+
+def test_an_unreadable_pr_author_is_still_refused_under_the_exception() -> None:
+    world = _World(pr_status=500, body=_VERDICT_BODY, roles=None)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="dismiss",
+                                   author_verdict_role="admin")
+    assert result.verdict_refused is True and world.review_puts == [] and world.role_requests == []
+    assert "could not read the pull request author" in result.reply
+
+
+def test_the_exception_never_lets_the_author_approve_their_own_pr() -> None:
+    """GHSA-w78g-2cr2-mhpm: the clear may go through, but the APPROVE step has its own author check."""
+    world = _World(pr_author="bob", roles={"bob": ("admin", "admin")})
+    result = dismiss_inline_reply(_provider(world.handler), 77, None, actor="bob", command="dismiss",
+                                  approve_allowed=True, author_verdict_role="admin")
+    assert result.verdict_refused is False and result.author_exception == "admin"
+    assert world.approvals == []
+    assert result.pr_approved is False
+
+
+def test_another_user_is_not_affected_by_the_setting_and_no_role_is_read() -> None:
+    world = _World(pr_author="bob", body=_VERDICT_BODY, roles=None)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="alice", command="dismiss",
+                                   author_verdict_role="admin")
+    assert result.verdict_refused is False and result.author_exception == ""
+    assert world.role_requests == []
+    assert "author-verdict-role" not in result.reply

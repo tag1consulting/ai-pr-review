@@ -34,7 +34,7 @@ from ai_pr_review.vcs._inline import (
     partition_findings,
     split_body_findings,
 )
-from ai_pr_review.vcs._permission import fetch_permission, has_write_permission
+from ai_pr_review.vcs._permission import fetch_permission, fetch_role, has_write_permission
 from ai_pr_review.vcs._stale import graphql_bot_login, is_owned_by_us
 from ai_pr_review.vcs._thread import (
     count_unresolved_owned_threads,
@@ -2933,6 +2933,11 @@ class GitHubProvider:
         """True only when the collaborator permission API gives *login* write access or higher on
         this repository. Fails closed (see ``vcs/_permission.py``)."""
         return has_write_permission(self.client, self.config.owner, self.config.repo, login)
+
+    def get_collaborator_role(self, login: str) -> tuple[str, str]:
+        """The ``(permission, role_name)`` pair that the collaborator permission API gives for
+        *login*. ``("", "")`` when it cannot be read (see ``vcs/_permission.py``)."""
+        return fetch_role(self.client, self.config.owner, self.config.repo, login)
 
     def get_pr_author(self) -> str | None:
         """The login of the pull request author, read fresh. ``None`` when it cannot be read."""
