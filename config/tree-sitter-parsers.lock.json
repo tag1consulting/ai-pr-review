@@ -2,6 +2,7 @@
   "pack_version": "2.2.0",
   "platforms": {
     "linux-x86_64": {
+      "bundle_url": "https://github.com/xberg-io/tree-sitter-language-pack/releases/download/v2.2.0/parsers-linux-x86_64.tar.zst",
       "bundle_sha256": "655b8e7859bb0d76348f59e7649b6cb60ec3f59be557d9bde401ce212797b0f8",
       "files": {
         "libtree_sitter_bash.so": "24efda7263cf45af6ff48eb7af0bb48e9bbeb86210f77e16859445ed0530382c",
@@ -29,6 +30,7 @@
       }
     },
     "linux-aarch64": {
+      "bundle_url": "https://github.com/xberg-io/tree-sitter-language-pack/releases/download/v2.2.0/parsers-linux-aarch64.tar.zst",
       "bundle_sha256": "62cf6352d1fa1a6775a246318d57811f2c35e6de021c2a6a7b09c3e7c5cde6e5",
       "files": {
         "libtree_sitter_bash.so": "accc96731bf1a2ad598ba772ebf55361d2d0525b8df0fc18eaf8ad3ee7a883f7",

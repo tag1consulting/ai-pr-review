@@ -93,6 +93,7 @@ RUN apt-get update -qq && \
       python3-pip \
       ripgrep \
       unzip \
+      zstd \
     && rm -rf /var/lib/apt/lists/*
 
 # gh CLI — no official Docker image; curl install retained

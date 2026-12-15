@@ -78,7 +78,9 @@ def test_lock_file_covers_both_image_platforms_with_the_same_parsers():
     assert set(lock["platforms"]) == {"linux-x86_64", "linux-aarch64"}
     names = [set(entry["files"]) for entry in lock["platforms"].values()]
     assert names[0] == names[1] and names[0]
-    for entry in lock["platforms"].values():
+    for plat, entry in lock["platforms"].items():
+        assert entry["bundle_url"].startswith(bake._BUNDLE_URL_PREFIX)
+        assert entry["bundle_url"].endswith(f"/parsers-{plat}.tar.zst")
         assert len(entry["bundle_sha256"]) == 64
         assert all(len(h) == 64 for h in entry["files"].values())
 
@@ -107,3 +109,43 @@ def test_dockerfile_pins_the_pack_and_loads_parsers_from_the_image():
     assert "ENV TREE_SITTER_LANGUAGE_PACK_LIBS_DIR=/opt/tree-sitter-parsers" in text
     # A parser missing from LIBS_DIR must fail at once, not fetch from the network.
     assert "ENV TREE_SITTER_LANGUAGE_PACK_MANIFEST_URL=file:///" in text
+
+
+def _lock_for(tmp_path, monkeypatch, *, url: str, bundle_sha256: str):
+    lock = {
+        "pack_version": "9.9.9",
+        "platforms": {
+            "linux-x86_64": {"bundle_url": url, "bundle_sha256": bundle_sha256, "files": {"libtree_sitter_go.so": "0" * 64}},
+            "linux-aarch64": {"bundle_url": url, "bundle_sha256": bundle_sha256, "files": {"libtree_sitter_go.so": "0" * 64}},
+        },
+    }
+    path = tmp_path / "lock.json"
+    path.write_text(json.dumps(lock))
+    monkeypatch.setattr(bake, "LOCK_PATH", path)
+    monkeypatch.setattr(bake.importlib.metadata, "version", lambda _name: "9.9.9")
+    monkeypatch.setattr(bake, "current_platform", lambda: "linux-x86_64")
+
+
+def test_bake_checks_the_bundle_hash_before_it_decompresses_or_loads_anything(tmp_path, monkeypatch):
+    _lock_for(tmp_path, monkeypatch, url=bake._BUNDLE_URL_PREFIX + "v9.9.9/x.tar.zst", bundle_sha256="0" * 64)
+    monkeypatch.setattr(bake, "_download_bundle", lambda _url: b"not the locked bundle")
+    called: list[str] = []
+    monkeypatch.setattr(bake, "_untar_zst", lambda _data: called.append("untar"))
+    monkeypatch.setattr(bake, "_smoke_load", lambda *_a: called.append("load"))
+    dest = tmp_path / "out"
+    assert bake.bake(dest) == 1
+    assert called == []
+    assert not dest.exists()
+
+
+def test_bake_refuses_a_url_outside_the_release_prefix(tmp_path, monkeypatch):
+    _lock_for(tmp_path, monkeypatch, url="https://example.com/x.tar.zst", bundle_sha256="0" * 64)
+    dest = tmp_path / "out"
+    assert bake.bake(dest) == 1
+    assert not dest.exists()
+
+
+def test_bake_stops_when_the_installed_pack_is_not_the_locked_version(tmp_path, monkeypatch):
+    _lock_for(tmp_path, monkeypatch, url=bake._BUNDLE_URL_PREFIX + "x", bundle_sha256="0" * 64)
+    monkeypatch.setattr(bake.importlib.metadata, "version", lambda _name: "1.0.0")
+    assert bake.bake(tmp_path / "out") == 1
