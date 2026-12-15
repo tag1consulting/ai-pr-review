@@ -181,6 +181,16 @@ inputs:
     required: false
     default: 'approve'
 
+  author-verdict-role:
+    description: >
+      Opt-in. Lets the pull request author waive findings on their own pull request when they
+      hold this repository role: 'none' (default, no waiver is honored), 'maintain' (maintain
+      or admin), or 'admin'. A waiver turns the review check green for that finding but the
+      bot never approves while a waiver is in force. GitHub only. Set the same value on the
+      /ai-pr-review slash commands. See docs/configuration.md#author-verdict-role.
+    required: false
+    default: 'none'
+
   ignore-merge-commits:
     description: >
       When true, strip merge commits that pulled in upstream base-branch changes
@@ -497,6 +507,7 @@ runs:
         AI_FINDING_BADGES: ${{ inputs.finding-badges }}
         AI_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings == 'true' && 'true' || '' }}
         AI_APPROVAL_CEILING: ${{ inputs.approval-ceiling }}
+        AI_AUTHOR_VERDICT_ROLE: ${{ inputs.author-verdict-role }}
         AI_PROFILE_MAX_TOKENS: ${{ inputs.profile-max-tokens }}
         AI_TOKEN_USAGE_DISPLAY: ${{ inputs.token-usage-display }}
         AI_TOKEN_USAGE_WARN_USD: ${{ inputs.token-usage-warn-usd }}
@@ -641,6 +652,7 @@ runs:
           -e AI_FINDING_BADGES \
           ${AI_FAIL_ON_FINDINGS:+-e AI_FAIL_ON_FINDINGS} \
           -e AI_APPROVAL_CEILING \
+          -e AI_AUTHOR_VERDICT_ROLE \
           -e AI_PROFILE_MAX_TOKENS \
           -e AI_TOKEN_USAGE_DISPLAY \
           -e AI_TOKEN_USAGE_WARN_USD \

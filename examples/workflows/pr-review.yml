@@ -226,6 +226,8 @@ jobs:
           # AI_REVIEW_APPROVAL_CEILING: strongest review event the bot may post
           # (approve, request-changes, or comment). Default: approve.
           approval-ceiling: ${{ vars.AI_REVIEW_APPROVAL_CEILING || 'approve' }}
+          # AI_REVIEW_AUTHOR_VERDICT_ROLE (none, maintain, admin): opt-in author waivers. Default: none.
+          author-verdict-role: ${{ vars.AI_REVIEW_AUTHOR_VERDICT_ROLE || 'none' }}
           # AI_REVIEW_TOKEN_USAGE_DISPLAY: token-usage content in the posted review
           # comment (default: compact, a one-line cost/token/agent summary). Set to
           # 'full' to restore the pre-#758 in-comment <details> table, or 'off' to
