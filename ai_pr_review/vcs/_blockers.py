@@ -28,10 +28,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Final
 
 from ai_pr_review.vcs._body import sanitize_bullet_text
+from ai_pr_review.vcs._waivers import Waiver
 from ai_pr_review.vcs.marker import BLOCKERS_SENTINEL
 
 BLOCKING_SEVERITIES: frozenset[str] = frozenset({"Critical", "High"})
@@ -84,6 +85,14 @@ class PriorBlocker:
 
 
 @dataclass(frozen=True)
+class WaivedBlocker:
+    """An earlier High or Critical finding that an author waiver covers (opt-in, see `_waivers`)."""
+
+    blocker: PriorBlocker
+    waiver: Waiver
+
+
+@dataclass(frozen=True)
 class PriorBlockers:
     """What `VcsProvider.prior_blocking_findings()` returns.
 
@@ -99,6 +108,11 @@ class PriorBlockers:
     # off): a blocker clears when the current run re-reviewed its file and
     # line and did not report it again. See `drop_rereviewed`.
     clears_on_rereview: bool = False
+    # Author waivers (`AI_AUTHOR_VERDICT_ROLE`). `honored_waivers` is every waiver in force this
+    # run, by fingerprint. `waived` is the subset that covers an earlier High or Critical finding.
+    # A waiver in force never lets the bot approve (`classify_review_outcome(prior_waived=...)`).
+    waived: tuple[WaivedBlocker, ...] = ()
+    honored_waivers: Mapping[str, Waiver] = field(default_factory=dict)
 
     @classmethod
     def unknown(cls) -> PriorBlockers:
@@ -107,6 +121,36 @@ class PriorBlockers:
     @property
     def blocks_approval(self) -> bool:
         return not self.known or bool(self.blockers)
+
+    def waiver_labels(self) -> tuple[str, ...]:
+        """Input for `classify_review_outcome(prior_waived=...)`: one label per waiver in force."""
+        return tuple(sorted(w.label for w in self.honored_waivers.values()))
+
+    def without_recurred_fixed(self, current_fingerprints: Iterable[str]) -> PriorBlockers:
+        """Drop each `fixed` waiver whose finding is reported again unchanged this run.
+
+        A `fixed` waiver claims the code was changed. If the same finding comes back, the claim was
+        wrong, so the waiver stops counting and the finding blocks again (decision 9). A waiver for
+        `dismiss`, `false-positive` or `wont-fix` says the finding does not apply, so it stays.
+        """
+        current = set(current_fingerprints)
+
+        def recurred(w: Waiver) -> bool:
+            return w.is_fixed_claim and w.fingerprint in current
+
+        if not any(recurred(w) for w in self.honored_waivers.values()):
+            return self
+        back = tuple(wb.blocker for wb in self.waived if recurred(wb.waiver))
+        return replace(
+            self,
+            blockers=tuple(sorted(
+                (*self.blockers, *back),
+                key=lambda b: (_RANK.get(b.severity, 9),
+                               b.finding_id if b.finding_id is not None else 1 << 30, b.location),
+            )),
+            waived=tuple(wb for wb in self.waived if not recurred(wb.waiver)),
+            honored_waivers={fp: w for fp, w in self.honored_waivers.items() if not recurred(w)},
+        )
 
     def labels(self) -> tuple[str, ...] | None:
         """Input for `classify_review_outcome(prior_blockers=...)`.
@@ -184,6 +228,8 @@ def collect_prior_blockers(
     thread_items: Iterable[tuple[str, int | None, Sequence[str | None], str]] = (),
     verdicts: Mapping[str, str],
     id_map: Mapping[str, int],
+    waivers: Mapping[str, Waiver] | None = None,
+    waived_out: list[WaivedBlocker] | None = None,
 ) -> tuple[PriorBlocker, ...]:
     """Join every source into one list and drop the cleared findings.
 
@@ -197,6 +243,11 @@ def collect_prior_blockers(
     cleared when any fingerprint it is known by has a verdict in
     `CLEARING_VERDICTS`. Findings below High are ignored. The result is
     sorted worst first, then by id.
+
+    `waivers` holds the author waivers that are in force. A verdict is checked first, so an
+    independent verdict from another user clears a finding for good and its waiver no longer
+    matters. A finding with a waiver and no verdict is not returned as a blocker. It goes to
+    `waived_out` instead, when the caller passes a list.
     """
     from ai_pr_review.vcs._canonical import fingerprint_location
 
@@ -258,6 +309,7 @@ def collect_prior_blockers(
     for cand in [*by_id.values(), *unmatched, *other]:
         if any(verdicts.get(fp) in CLEARING_VERDICTS for fp in cand.fingerprints):
             continue
+        waiver = next((waivers[fp] for fp in sorted(cand.fingerprints) if waivers and fp in waivers), None)
         first_fp = sorted(cand.fingerprints)[0] if cand.fingerprints else None
         location = cand.location
         # Path and line only when every fingerprint of the finding agrees. An
@@ -267,10 +319,14 @@ def collect_prior_blockers(
         path, line = next(iter(spots)) if len(spots) == 1 else ("", None)
         if not location and first_fp:
             location = f"{path}:{line}" if path and line is not None else path
-        result.append(PriorBlocker(
+        blocker = PriorBlocker(
             severity=cand.severity, finding_id=cand.finding_id,
             fingerprint=first_fp, location=location, path=path, line=line,
-        ))
+        )
+        if waiver is not None and waived_out is not None:
+            waived_out.append(WaivedBlocker(blocker=blocker, waiver=waiver))
+            continue
+        result.append(blocker)
     result.sort(key=lambda b: (
         _RANK.get(b.severity, 9),
         b.finding_id if b.finding_id is not None else 1 << 30,
@@ -308,9 +364,8 @@ def drop_rereviewed(
     entries overflow the marker again, `build_blockers_marker` adds it back.
     """
     if prior.known and prior.clears_on_rereview and scope.full and any(b.finding_id == BLOCKERS_SENTINEL[0] for b in prior.blockers):
-        prior = PriorBlockers(
-            blockers=tuple(b for b in prior.blockers if b.finding_id != BLOCKERS_SENTINEL[0]),
-            known=True, hint=prior.hint, clears_on_rereview=prior.clears_on_rereview,
+        prior = replace(
+            prior, blockers=tuple(b for b in prior.blockers if b.finding_id != BLOCKERS_SENTINEL[0]),
         )
     if not prior.known or not prior.clears_on_rereview or not prior.blockers:
         return prior
@@ -324,10 +379,7 @@ def drop_rereviewed(
             continue
         if any(f == b.path for f, _n in reported):
             kept.append(b)
-    return PriorBlockers(
-        blockers=tuple(kept), known=True, hint=prior.hint,
-        clears_on_rereview=prior.clears_on_rereview,
-    )
+    return replace(prior, blockers=tuple(kept))
 
 
 @dataclass(frozen=True)

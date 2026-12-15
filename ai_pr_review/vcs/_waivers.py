@@ -55,6 +55,12 @@ class Waiver:
     severity: str
     reason: str = ""
     sha: str = ""
+    finding_id: int | None = None
+
+    @property
+    def label(self) -> str:
+        """`F<n>` when the finding has an id, else a neutral phrase."""
+        return f"F{self.finding_id}" if self.finding_id is not None else "an earlier finding"
 
     @property
     def is_fixed_claim(self) -> bool:
@@ -106,7 +112,7 @@ def build_waivers_marker(waivers: Mapping[str, Waiver]) -> str:
     """The hidden marker for a fingerprint to waiver map. Base64, so a fingerprint with a ``)``
     or a reason with any character cannot close it early."""
     payload = {
-        fp: {"a": w.actor, "c": w.command, "s": w.severity, "r": w.reason, "h": w.sha}
+        fp: {"a": w.actor, "c": w.command, "s": w.severity, "r": w.reason, "h": w.sha, "i": w.finding_id}
         for fp, w in sorted(waivers.items())
         if _valid(w)
     }
@@ -140,6 +146,7 @@ def extract_waivers(body: str) -> dict[str, Waiver]:
             severity=str(entry.get("s", "")),
             reason=clean_reason(str(entry.get("r", ""))),
             sha=str(entry.get("h", "")),
+            finding_id=entry["i"] if isinstance(entry.get("i"), int) and not isinstance(entry.get("i"), bool) else None,
         )
         if _valid(waiver):
             result[fp] = waiver
@@ -173,17 +180,17 @@ def merge_waivers(reviews: Sequence[Mapping[str, Any]]) -> dict[str, Waiver]:
     return result
 
 
-def render_waived_notice(waived: Iterable[tuple[str, Waiver]]) -> str:
-    """The review-body notice that lists the honored waivers: finding label, severity, actor, reason.
+def render_waived_notice(waivers: Iterable[Waiver]) -> str:
+    """The review-body notice that lists the honored waivers: finding, severity, actor, reason.
 
     It deliberately avoids the ``**[High]**`` token form that ``_blockers.scan_body`` reads, so a
     waived finding listed here is never read back as an open blocker.
     """
     lines = []
-    for label, waiver in waived:
+    for waiver in sorted(waivers, key=lambda w: (w.finding_id is None, w.finding_id or 0, w.fingerprint)):
         why = f"commit {waiver.sha[:12]}" if waiver.command == "fixed" and waiver.sha else waiver.reason
         suffix = f": {why}" if why else ""
-        lines.append(f"- {label} ({waiver.severity.lower()}) by @{waiver.actor} with `{waiver.command}`{suffix}")
+        lines.append(f"- {waiver.label} ({waiver.severity.lower()}) by @{waiver.actor} with `{waiver.command}`{suffix}")
     if not lines:
         return ""
     return (

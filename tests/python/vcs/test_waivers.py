@@ -106,11 +106,22 @@ def test_high_and_critical_waivers_need_a_reason(severity: str, command: str, re
 
 
 def test_the_notice_lists_the_waiver_and_is_not_read_back_as_a_blocker() -> None:
-    notice = render_waived_notice([("F1", _w()), ("F2", _w(command="fixed", sha=SHA, reason=""))])
+    notice = render_waived_notice([
+        _w(finding_id=1),
+        _w(fingerprint="b|c|1|d", command="fixed", sha=SHA, reason="", finding_id=2),
+    ])
     assert "@gchaix" in notice and "F1 (high)" in notice and "the lock file is part of this PR" in notice
-    assert SHA[:12] in notice
+    assert "F2 (high)" in notice and SHA[:12] in notice
     assert "does not approve" in notice
     assert not scan_body(notice)  # no **[High]** token, so no blocker is read from it
+
+
+def test_the_finding_id_round_trips_and_a_bad_one_is_dropped() -> None:
+    assert extract_waivers(build_waivers_marker({FP: _w(finding_id=7)}))[FP].finding_id == 7
+    assert extract_waivers(build_waivers_marker({FP: _w()}))[FP].finding_id is None
+    raw = base64.b64encode(json.dumps(
+        {FP: {"a": "gchaix", "c": "dismiss", "s": "High", "r": "", "h": "", "i": True}}).encode()).decode()
+    assert extract_waivers(f"[//]: # (ai-pr-review-waivers:{raw})")[FP].finding_id is None
 
 
 def test_an_empty_notice_is_empty() -> None:
