@@ -2596,16 +2596,30 @@ class GitHubProvider:
             return {}
         author = self.get_pr_author()
         if not author:
+            _log.warning(
+                "github: could not read the PR author, so %d author waiver(s) do not count",
+                len(waivers),
+            )
             return {}
         allowed: dict[str, bool] = {}
         for waiver in waivers.values():
             actor = waiver.actor.lower()
-            if actor not in allowed:
-                if actor != author.lower():
-                    allowed[actor] = False
-                else:
-                    permission, role_name = self.get_collaborator_role(waiver.actor)
-                    allowed[actor] = author_verdict_role_allows(setting, permission, role_name)
+            if actor in allowed:
+                continue
+            if actor != author.lower():
+                _log.warning(
+                    "github: the waiver by %s does not count, they are not the PR author", waiver.actor
+                )
+                allowed[actor] = False
+                continue
+            permission, role_name = self.get_collaborator_role(waiver.actor)
+            allowed[actor] = author_verdict_role_allows(setting, permission, role_name)
+            if not allowed[actor]:
+                _log.warning(
+                    "github: the waiver by %s does not count, their role %r does not meet "
+                    "author-verdict-role=%s (an unreadable role also lands here)",
+                    waiver.actor, role_name or permission or "unknown", setting,
+                )
         return {fp: w for fp, w in waivers.items() if allowed[w.actor.lower()]}
 
     def _prior_blockers_from(

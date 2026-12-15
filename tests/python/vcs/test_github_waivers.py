@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from ai_pr_review.vcs._waivers import Waiver, build_waivers_marker, extract_waivers
 from ai_pr_review.vcs.github import GitHubConfig, GitHubProvider
@@ -129,3 +130,12 @@ def test_the_rebuilt_review_body_carries_the_waivers_marker(tmp_path: Path) -> N
     assert bodies, "the run posts a review"
     posted_body = srv.posted[-1]["body"]
     assert _fp(_CRIT) in extract_waivers(posted_body)
+
+
+def test_a_lapsed_waiver_logs_why(caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
+    srv = _server(_waiver(), permission={"permission": "write", "role_name": "write"})
+    with caplog.at_level(logging.WARNING):
+        _provider(srv, "maintain").prior_blocking_findings()
+    assert "does not meet author-verdict-role=maintain" in caplog.text
