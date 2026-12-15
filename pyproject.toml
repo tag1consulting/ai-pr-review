@@ -42,6 +42,7 @@ python_files = ["test_*.py"]
 norecursedirs = ["tests/security/canary-workspace"]
 markers = [
     "security: security invariant regression tests — failures are security issues, not flaky tests",
+    "network: needs network access on a cold cache (tree-sitter-language-pack 2.x downloads a parser on first use)",
 ]
 
 [tool.ruff]

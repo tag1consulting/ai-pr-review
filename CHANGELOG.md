@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **The container image no longer downloads tree-sitter parsers at review time (#1146).** `tree-sitter-language-pack` 2.x ships no parsers and fetches each one from GitHub releases on first use. In the image that would happen in the job that holds the provider API keys and the VCS token. The image now pins the pack to an exact version (`ARG TREE_SITTER_LANGUAGE_PACK_VERSION`), fetches the 22 parsers the engine uses during the build with `scripts/bake_tree_sitter_parsers.py`, checks each one against its `.sha256` file, and loads them from `/opt/tree-sitter-parsers` through `TREE_SITTER_LANGUAGE_PACK_LIBS_DIR`. `TREE_SITTER_LANGUAGE_PACK_MANIFEST_URL` points at a file that does not exist, so a parser that is missing fails at once and that language is skipped instead of downloaded. The pack does not check a parser file again when it loads it from that directory (tested against 2.2.0), so the build step is the only integrity check. The Python range in `pyproject.toml` is unchanged, so installs outside the image still resolve as before. `test_real_grammar_extracts_symbols` now carries a `network` marker, because it needs the network on a cold cache.
+
 ## [2.26.0] - 2026-12-10
 
 ### Security
