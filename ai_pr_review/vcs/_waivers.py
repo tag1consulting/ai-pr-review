@@ -68,7 +68,7 @@ class Waiver:
         return self.command == "fixed"
 
 
-_REASON_ALLOWED_RE = re.compile(r"[^A-Za-z0-9 .,;:'\"_/+=@!?%&*~-]+")
+_REASON_ALLOWED_RE = re.compile(r"[^A-Za-z0-9 .,;:'\"_/+=!?%&*~-]+")
 
 
 def clean_reason(text: str) -> str:

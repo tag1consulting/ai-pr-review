@@ -422,7 +422,8 @@ class _PriorReviewState:
     threads_fetch_complete: bool
     known_fingerprints: frozenset[str]
     # Every author waiver on record, honored or not. The review body carries them forward, so a
-    # waiver that lapsed (setting off, role lost) comes back when the condition returns.
+    # waiver that lost its role or author match comes back when the condition returns. With the
+    # setting off nothing is carried, so a rebuilt body drops the waivers for good.
     waivers: dict[str, Waiver] = field(default_factory=dict)
 
 

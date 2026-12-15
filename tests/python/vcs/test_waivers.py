@@ -137,3 +137,9 @@ def test_clean_reason_cannot_spell_a_hidden_marker() -> None:
         assert ch not in out
     assert "[//]" not in out
     assert extract_waivers(out) == {}
+
+
+def test_clean_reason_drops_at_signs_so_a_reason_cannot_mention_users() -> None:
+    from ai_pr_review.vcs._waivers import clean_reason
+
+    assert "@" not in clean_reason("ping @someone about this")
