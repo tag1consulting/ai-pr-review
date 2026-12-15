@@ -435,8 +435,11 @@ jobs:
       checks: write
       pull-requests: read
     steps:
+      # The script comes from the base (`stable`) commit, not from the merge
+      # group commit, so the content being released cannot change the rule.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.merge_group.base_sha }}
           persist-credentials: false
 
       - name: Post the policy gate on the merge group commit
@@ -444,5 +447,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           HEAD_REF: ${{ github.event.merge_group.head_ref }}
-          MERGE_SHA: ${{ github.event.merge_group.head_sha }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: python3 scripts/merge_queue_gate.py policy-gate

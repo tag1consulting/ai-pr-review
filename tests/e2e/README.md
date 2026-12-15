@@ -2,6 +2,10 @@
 
 Deterministic Python replacement for the old ~815-line LLM-orchestrated e2e script. It opens throwaway PRs/MRs on the three real test platforms (GitHub, GitLab, Bitbucket), runs the review container, and verifies posted output with plain code (regex/JSON parsing over telemetry and fetched comments) instead of asking an LLM to eyeball shell output.
 
+## When the CI workflow runs the live legs
+
+`.github/workflows/e2e.yml` runs the live legs once per release. A release is a PR with head `main` and base `stable`. The `pull_request` event reports a passing `e2e-gate` at once and runs no billed leg. The legs run on the `merge_group` event, when the release PR sits in the merge queue on `stable`, and only for a same-repository PR into `stable` (`scripts/merge_queue_gate.py` checks this through the API and fails closed). `workflow_dispatch` runs report `e2e-gate (manual)` and cannot satisfy the required check. On a dispatch against `stable` or a `release/*` branch, `--profile release` applies, so all three platforms are required.
+
 ## COST AND CHECKPOINT WARNING
 
 **`run` and `preflight` make real API calls against real platforms and cost real money** (LLM calls billed per the configured provider, plus GitHub/GitLab/Bitbucket API usage against the shared test repos). Per this repo's CLAUDE.md checkpoint conventions, do not invoke either subcommand (locally via `run-local.sh`, or via a CI workflow's `workflow_dispatch`) without first stopping and getting explicit human confirmation for that specific invocation. A prior approval does not carry over to a later run. `plan` is the only fully offline, free subcommand: use it for anything that doesn't need real credentials.

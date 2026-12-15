@@ -119,6 +119,17 @@ jobs:
           # comment exists to prevent reintroducing).
           python -m pytest tests/python/e2e_harness -q
 
+      # The check script comes from the base (`stable`) commit, not from the merge
+      # group commit that is being tested, so the content under test cannot
+      # change the rule that decides whether it runs with the secrets.
+      - name: Check out the trusted base commit for the queue check
+        if: github.event_name == 'merge_group'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.merge_group.base_sha }}
+          path: trusted-base
+          persist-credentials: false
+
       - name: Check the merge queue entry
         id: queue
         if: github.event_name == 'merge_group'
@@ -127,9 +138,12 @@ jobs:
           REPO: ${{ github.repository }}
           BASE_REF: ${{ github.event.merge_group.base_ref }}
           HEAD_REF: ${{ github.event.merge_group.head_ref }}
-        # Fails the job (and so the gate) on any error, so a queue entry that
-        # cannot be checked never runs the billed legs with the secrets.
-        run: python scripts/merge_queue_gate.py eligibility >> "$GITHUB_OUTPUT"
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        # Fails the job (and so the gate) on any error, and for an entry into
+        # stable that is not eligible, so a queue entry that cannot be trusted
+        # never runs the billed legs with the secrets and never passes the gate.
+        run: python trusted-base/scripts/merge_queue_gate.py eligibility >> "$GITHUB_OUTPUT"
 
       - name: Determine release eligibility and platform selection
         id: check

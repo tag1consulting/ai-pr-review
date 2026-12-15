@@ -58,8 +58,14 @@ def test_queue_policy_gate_job_runs_only_for_merge_group_with_least_privilege(re
     assert job["permissions"] == {"contents": "read", "checks": "write", "pull-requests": "read"}
     script = next(step["run"] for step in job["steps"] if "run" in step)
     assert script == "python3 scripts/merge_queue_gate.py policy-gate"
+    # The script is checked out from the base (stable) commit, not the merge group commit.
     checkout = next(step for step in job["steps"] if "uses" in step)
-    assert checkout["with"] == {"persist-credentials": False}
+    assert checkout["with"] == {
+        "ref": "${{ github.event.merge_group.base_sha }}",
+        "persist-credentials": False,
+    }
+    step_env = next(step["env"] for step in job["steps"] if "run" in step)
+    assert {"BASE_SHA", "HEAD_SHA", "HEAD_REF", "REPO", "GH_TOKEN"} == set(step_env)
 
 
 def test_mover_never_runs_for_a_pull_request(mover):
@@ -85,6 +91,14 @@ def test_only_the_move_job_has_the_environment_and_the_secret(mover):
 
 def test_a_dispatch_run_never_moves_a_tag(mover):
     assert mover["jobs"]["move"]["if"] == "github.event_name == 'push' && needs.decide.outputs.move == 'true'"
+
+
+def test_mover_decision_script_comes_from_stable_not_from_the_tag(mover):
+    """The tag is only data. The script and the history come from the reviewed branch."""
+    checkout = next(step for step in mover["jobs"]["decide"]["steps"] if "uses" in step)
+    assert checkout["with"]["ref"] == "stable"
+    assert checkout["with"]["fetch-depth"] == 0
+    assert checkout["with"]["persist-credentials"] is False
 
 
 def test_mover_checks_out_full_history_without_persisting_credentials(mover):

@@ -14,11 +14,22 @@ stalls the queue:
                 deep-review requirement this way.
 
 Both subcommands read their input from environment variables and fail closed: any
-error, or any unexpected input, exits non-zero and prints no `eligible=true`.
+error, or any unexpected input, exits non-zero and prints no `eligible=true`. A queue
+entry into `stable` that is not eligible exits non-zero too, so the `e2e-gate` check
+fails for it. It never passes at once.
+
+The queue must run with a group size of 1. Both subcommands check that the merge group
+commit is a single merge of the queued PR head onto the base commit. A batch of several
+PRs, where only the last one is named in the queue ref, fails the check.
+
+The workflows run this script from the base (`stable`) commit, not from the merge group
+commit, so the content being released cannot change the rule that gates it. The workflow
+file itself still comes from the merge group commit. A ruleset that binds the required
+checks to a trusted workflow source is the only full fix, see CLAUDE.md.
 
 Environment:
-  GH_TOKEN, REPO (owner/name), BASE_REF and HEAD_REF (the `merge_group` payload
-  values), and for policy-gate MERGE_SHA (the merge group head commit).
+  GH_TOKEN, REPO (owner/name), and the `merge_group` payload values BASE_REF, HEAD_REF,
+  BASE_SHA and HEAD_SHA (the merge group head commit).
 """
 
 from __future__ import annotations
@@ -70,6 +81,19 @@ def evaluate_queue_entry(base_ref: str, head_ref: str, pr: dict[str, Any], repo:
     return True, "queue entry for a same-repository PR into the target branch"
 
 
+def is_single_pr_entry(commit: dict[str, Any], base_sha: str, pr_head_sha: str) -> tuple[bool, str]:
+    """True when the merge group commit is one merge of the PR head onto the base commit.
+
+    With a group size of 1 and the merge method `merge`, the queue commit has two
+    parents: the base commit and the PR head commit. A batch of several PRs does not
+    look like this, because the first parent is then the previous entry.
+    """
+    parents = [p.get("sha") for p in commit.get("parents", [])]
+    if parents != [base_sha, pr_head_sha]:
+        return False, "the merge group commit is not one merge of the queued PR onto the base commit (group size must be 1)"
+    return True, "the merge group commit is one merge of the queued PR onto the base commit"
+
+
 def gate_satisfied(check_runs: list[dict[str, Any]]) -> bool:
     """True when a completed `success` from the GitHub Actions app exists for the gate."""
     for run in check_runs:
@@ -96,23 +120,36 @@ def _require_env(name: str) -> str:
     return value
 
 
+def _single_entry_check(repo: str, base_sha: str, head_sha: str, pr_head_sha: str) -> tuple[bool, str]:
+    if not (re.fullmatch(r"[0-9a-f]{40}", base_sha) and re.fullmatch(r"[0-9a-f]{40}", head_sha)):
+        return False, "BASE_SHA or HEAD_SHA is not a full commit id"
+    commit = _gh_json(f"repos/{repo}/commits/{head_sha}")
+    return is_single_pr_entry(commit, base_sha, pr_head_sha)
+
+
 def cmd_eligibility() -> int:
     repo, base_ref, head_ref = _require_env("REPO"), _require_env("BASE_REF"), _require_env("HEAD_REF")
+    base_sha, head_sha = _require_env("BASE_SHA"), _require_env("HEAD_SHA")
     parsed = parse_queue_ref(head_ref)
     if parsed is None:
         print(f"ERROR: cannot read the merge queue ref {head_ref!r}", file=sys.stderr)
         return 1
     pr = _gh_json(f"repos/{repo}/pulls/{parsed[1]}")
     eligible, reason = evaluate_queue_entry(base_ref, head_ref, pr, repo)
-    print(f"{reason}", file=sys.stderr)
+    if eligible:
+        eligible, reason = _single_entry_check(repo, base_sha, head_sha, (pr.get("head") or {}).get("sha", ""))
+    print(reason, file=sys.stderr)
     print(f"eligible={'true' if eligible else 'false'}")
     print(f"pr_number={parsed[1]}")
     print(f"pr_head_sha={(pr.get('head') or {}).get('sha', '')}")
-    return 0
+    # An entry into the target branch that cannot be trusted must fail the gate,
+    # not pass it. An entry into any other branch is simply not a release.
+    return 0 if eligible or base_ref != f"refs/heads/{TARGET_BRANCH}" else 1
 
 
 def cmd_policy_gate() -> int:
-    repo, head_ref, merge_sha = _require_env("REPO"), _require_env("HEAD_REF"), _require_env("MERGE_SHA")
+    repo, head_ref = _require_env("REPO"), _require_env("HEAD_REF")
+    base_sha, merge_sha = _require_env("BASE_SHA"), _require_env("HEAD_SHA")
     parsed = parse_queue_ref(head_ref)
     if parsed is None:
         print(f"ERROR: cannot read the merge queue ref {head_ref!r}", file=sys.stderr)
@@ -122,14 +159,19 @@ def cmd_policy_gate() -> int:
     if not re.fullmatch(r"[0-9a-f]{40}", pr_sha):
         print("ERROR: the PR head commit is not a full SHA", file=sys.stderr)
         return 1
+    single, single_reason = _single_entry_check(repo, base_sha, merge_sha, pr_sha)
     runs = _gh_json(f"repos/{repo}/commits/{pr_sha}/check-runs?check_name=ai-pr-review%2Fpolicy-gate&per_page=100")
-    satisfied = gate_satisfied(runs.get("check_runs", []))
+    satisfied = single and gate_satisfied(runs.get("check_runs", []))
     conclusion = "success" if satisfied else "failure"
     summary = (
         f"The pull request head commit {pr_sha[:7]} has a successful {GATE_NAME} check."
         if satisfied
-        else f"The pull request head commit {pr_sha[:7]} has no successful {GATE_NAME} check. "
-        "Run `/ai-pr-review review-full` on it, then queue the pull request again."
+        else (
+            single_reason
+            if not single
+            else f"The pull request head commit {pr_sha[:7]} has no successful {GATE_NAME} check. "
+            "Run `/ai-pr-review review-full` on it, then queue the pull request again."
+        )
     )
     subprocess.run(  # noqa: S603
         [

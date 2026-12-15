@@ -88,6 +88,34 @@ def test_an_unreadable_queue_ref_is_not_eligible():
     assert queue.evaluate_queue_entry("refs/heads/stable", "refs/heads/feature", _pr(), REPO)[0] is False
 
 
+# --- one PR per queue entry -----------------------------------------------------
+
+BASE = "b" * 40
+
+
+def _commit(*parents: str):
+    return {"parents": [{"sha": p} for p in parents]}
+
+
+def test_a_single_merge_of_the_pr_onto_the_base_is_a_single_entry():
+    assert queue.is_single_pr_entry(_commit(BASE, SHA), BASE, SHA)[0] is True
+
+
+@pytest.mark.parametrize(
+    "commit",
+    [
+        _commit("c" * 40, SHA),  # first parent is a previous queue entry, so this is a batch
+        _commit(BASE),  # a fast-forward style commit with one parent
+        _commit(BASE, SHA, "d" * 40),  # an octopus merge
+        _commit(SHA, BASE),  # wrong order
+        _commit(BASE, "e" * 40),  # the second parent is not the queued PR head
+        {},
+    ],
+)
+def test_anything_else_is_not_a_single_entry(commit):
+    assert queue.is_single_pr_entry(commit, BASE, SHA)[0] is False
+
+
 # --- policy gate ----------------------------------------------------------------
 
 

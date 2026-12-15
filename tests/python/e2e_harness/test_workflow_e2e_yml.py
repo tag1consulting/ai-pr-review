@@ -124,8 +124,13 @@ def test_queue_step_runs_only_for_merge_group_and_fails_closed(wf: dict[str, Any
     step = next(s for s in wf["jobs"]["eligibility"]["steps"] if s.get("id") == "queue")
     assert step["if"] == "github.event_name == 'merge_group'"
     assert "continue-on-error" not in step
-    assert step["run"].startswith("python scripts/merge_queue_gate.py eligibility")
-    assert set(step["env"]) == {"GH_TOKEN", "REPO", "BASE_REF", "HEAD_REF"}
+    # The script is run from the base (stable) commit, never from the merge group commit.
+    assert step["run"].startswith("python trusted-base/scripts/merge_queue_gate.py eligibility")
+    assert set(step["env"]) == {"GH_TOKEN", "REPO", "BASE_REF", "HEAD_REF", "BASE_SHA", "HEAD_SHA"}
+    trusted = next(s for s in wf["jobs"]["eligibility"]["steps"] if s.get("path") is None and "with" in s and s["with"].get("path") == "trusted-base")
+    assert trusted["if"] == "github.event_name == 'merge_group'"
+    assert trusted["with"]["ref"] == "${{ github.event.merge_group.base_sha }}"
+    assert trusted["with"]["persist-credentials"] is False
     assert wf["jobs"]["eligibility"]["permissions"] == {"contents": "read", "pull-requests": "read"}
 
 

@@ -44,13 +44,15 @@ jobs:
       major_tag: ${{ steps.decide.outputs.major_tag }}
       sha: ${{ steps.decide.outputs.sha }}
     steps:
-      # Full history and all branches and tags, so `origin/stable` exists and
-      # `git merge-base --is-ancestor` can walk back to the release commit.
+      # Check out `stable`, not the tag: the decision script must come from the
+      # reviewed branch, and the tag is only data for it. Full history and all
+      # tags, so `git merge-base --is-ancestor` can walk back to the release
+      # commit and the tag list is complete.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: stable
           fetch-depth: 0
           persist-credentials: false
-          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - name: Decide
         id: decide
