@@ -776,6 +776,7 @@ jobs:
           enable-suggestions: ${{ inputs.enable-suggestions }}
           fail-on-findings: ${{ inputs.fail-on-findings }}
           approval-ceiling: ${{ inputs.approval-ceiling }}
+          author-verdict-role: ${{ inputs.author-verdict-role }}
           feedback-loop: ${{ inputs.feedback-loop }}
           token-usage-display: ${{ inputs.token-usage-display }}
           suppress-walkthrough: ${{ inputs.suppress-walkthrough }}
