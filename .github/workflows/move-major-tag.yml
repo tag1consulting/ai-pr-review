@@ -1,0 +1,102 @@
+name: Move major tag
+
+# After a release tag `vX.Y.Z` is pushed, move the floating major tag `vX` (for
+# example `v2`) to the same commit. Consumers pin `@v2`, so this is how a release
+# reaches them. The decision logic and its three guards are in
+# scripts/move_major_tag.py (plain release tag, highest release of its major,
+# tagged commit is an ancestor of `stable`).
+#
+# SECURITY CONSTRAINTS, do not relax:
+#   * Only `push` of a release tag and `workflow_dispatch` trigger this workflow.
+#     Never add `pull_request` or `pull_request_target`. The `move` job holds a
+#     deploy key that can repoint a tag that many repositories pin.
+#   * The deploy key is a secret of the `major-tag-mover` environment, which must
+#     be limited to the `v*.*.*` tag pattern. The `decide` job has no secrets.
+#   * The workflow stays inert until the repository variable
+#     MAJOR_TAG_MOVER_ENABLED is `true`. Set it only after the environment, the
+#     deploy key and the `v[0-9]` tag ruleset exist. A job that names an
+#     environment that does not exist yet would create it with no restrictions.
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to evaluate, for example v2.27.0. Decision only, nothing is pushed."
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: move-major-tag
+  cancel-in-progress: false
+
+jobs:
+  decide:
+    name: Decide
+    if: vars.MAJOR_TAG_MOVER_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      move: ${{ steps.decide.outputs.move }}
+      major_tag: ${{ steps.decide.outputs.major_tag }}
+      sha: ${{ steps.decide.outputs.sha }}
+    steps:
+      # Full history and all branches and tags, so `origin/stable` exists and
+      # `git merge-base --is-ancestor` can walk back to the release commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+      - name: Decide
+        id: decide
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          python3 scripts/move_major_tag.py "$TAG" | tee -a "$GITHUB_OUTPUT"
+          grep -q '^origin/stable$' <(git branch -r --list origin/stable --format='%(refname:short)') \
+            || echo "::warning::origin/stable was not found, so no tag can pass the ancestor guard."
+
+  move:
+    name: Move major tag
+    needs: decide
+    # A dispatch run only shows the decision. Only a real tag push moves a tag.
+    if: github.event_name == 'push' && needs.decide.outputs.move == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: major-tag-mover
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.decide.outputs.sha }}
+
+      - name: Move the major tag with the deploy key
+        env:
+          DEPLOY_KEY: ${{ secrets.MAJOR_TAG_DEPLOY_KEY }}
+          MAJOR_TAG: ${{ needs.decide.outputs.major_tag }}
+          SHA: ${{ needs.decide.outputs.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::error::The secret MAJOR_TAG_DEPLOY_KEY is not set in the major-tag-mover environment. The major tag was not moved."
+            exit 1
+          fi
+          [[ "$MAJOR_TAG" =~ ^v[0-9]+$ ]] || { echo "::error::unexpected major tag name"; exit 1; }
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::unexpected commit id"; exit 1; }
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_KEY" > "$HOME/.ssh/deploy_key"
+          chmod 600 "$HOME/.ssh/deploy_key"
+          # GitHub's SSH host keys, from the API over TLS, so the host is checked.
+          curl -fsSL https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > "$HOME/.ssh/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/deploy_key -o IdentitiesOnly=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts -o StrictHostKeyChecking=yes"
+          git push --force "git@github.com:${REPO}.git" "${SHA}:refs/tags/${MAJOR_TAG}"
+          echo "Moved ${MAJOR_TAG} to ${SHA}."
+
+      - name: Remove the key
+        if: always()
+        run: rm -f "$HOME/.ssh/deploy_key"

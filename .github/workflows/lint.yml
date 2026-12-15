@@ -9,6 +9,10 @@ on:
   # never reports, leaving docs-only and workflow-only PRs stuck at
   # "Expected -- waiting for status".
   pull_request:
+  # `Python (3.14)` is a required check on `stable`, and the merge queue needs
+  # it for the merge group commit. The real job runs here, not a stub.
+  merge_group:
+    types: [checks_requested]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

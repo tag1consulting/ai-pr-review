@@ -829,7 +829,7 @@ def test_load_policy_file_missing_leaves_problems_empty(git_repo: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# This repo's own policy file (release branches get a full review)
+# This repo's own policy file (release PRs into stable require a deep review)
 # ---------------------------------------------------------------------------
 
 
@@ -840,20 +840,34 @@ def _repo_policy() -> PolicyFile:
     return _parse_policy_file(yaml.safe_load(path.read_text(encoding="utf-8")))
 
 
-def test_repo_policy_routes_release_head_branch_to_full_review() -> None:
+def test_repo_policy_routes_release_prs_into_stable_to_quick_and_requires_deep() -> None:
     pf = _repo_policy()
-    route = match_route(pf, ["ai_pr_review/cli.py", "docs/index.md"], "main", "release/v2.18.4")
+    route = match_route(pf, ["ai_pr_review/cli.py", "docs/index.md"], "stable", "main")
     assert route is not None
-    assert route.policy == "deep"
+    assert route.policy == "quick"
     assert route.require == "deep"
-    assert resolve_policy(pf, route.policy).review_mode == "full"
+    assert resolve_policy(pf, route.policy).review_mode == "quick"
+    assert resolve_policy(pf, route.require).review_mode == "full"
 
 
-def test_repo_policy_keeps_feature_prs_into_release_branch_on_the_default() -> None:
+def test_repo_policy_requires_deep_for_a_hotfix_pr_into_stable() -> None:
     pf = _repo_policy()
-    # A feature PR that targets release/vX.Y.Z has a feature/* head, so the
-    # release route does not match and nothing else does for a code change.
-    assert match_route(pf, ["ai_pr_review/cli.py"], "release/v2.18.4", "feature/x") is None
+    route = match_route(pf, ["ai_pr_review/cli.py"], "stable", "hotfix/x")
+    assert route is not None
+    assert route.require == "deep"
+
+
+def test_repo_policy_release_route_wins_over_the_docs_route() -> None:
+    pf = _repo_policy()
+    route = match_route(pf, ["docs/index.md"], "stable", "main")
+    assert route is not None
+    assert route.require == "deep"
+
+
+def test_repo_policy_keeps_prs_into_main_on_the_default() -> None:
+    pf = _repo_policy()
+    assert match_route(pf, ["ai_pr_review/cli.py"], "main", "feature/x") is None
+    assert match_route(pf, ["ai_pr_review/cli.py"], "main", "release/v2.18.4") is None
     assert pf.default is None
 
 
