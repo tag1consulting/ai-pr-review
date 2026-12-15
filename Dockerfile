@@ -126,13 +126,15 @@ RUN pip3 install --no-cache-dir --break-system-packages --ignore-installed \
       "/opt/ai-pr-review[context]"
 
 # tree-sitter-language-pack 2.x ships no parsers and downloads each one from
-# GitHub releases on first use. Fetch every parser the engine uses now, check
-# each against its .sha256 file, and fail the build on any gap. The final stage
+# GitHub releases on first use. Fetch every parser the engine uses now, compare
+# each with the SHA-256 values committed in config/tree-sitter-parsers.lock.json
+# (one set per platform), and fail the build on any gap or difference. The final stage
 # loads them from /opt/tree-sitter-parsers and never downloads at review time.
-COPY scripts/bake_tree_sitter_parsers.py /tmp/bake_tree_sitter_parsers.py
-RUN PYTHONPATH=/opt/ai-pr-review python3 /tmp/bake_tree_sitter_parsers.py /opt/tree-sitter-parsers && \
+COPY scripts/bake_tree_sitter_parsers.py /opt/bake/scripts/bake_tree_sitter_parsers.py
+COPY config/tree-sitter-parsers.lock.json /opt/bake/config/tree-sitter-parsers.lock.json
+RUN PYTHONPATH=/opt/ai-pr-review python3 /opt/bake/scripts/bake_tree_sitter_parsers.py /opt/tree-sitter-parsers && \
     chmod -R a-w /opt/tree-sitter-parsers && \
-    rm /tmp/bake_tree_sitter_parsers.py
+    rm -rf /opt/bake
 
 # NOTE: semgrep registry rulesets are NOT baked into the image. The
 # Semgrep-maintained rules (e.g. p/ci, p/security-audit) are licensed under the

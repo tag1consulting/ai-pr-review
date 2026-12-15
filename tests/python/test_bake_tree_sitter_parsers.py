@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -24,43 +25,62 @@ def _load_script():
 bake = _load_script()
 
 
-def _write_parser(directory: Path, name: str, data: bytes, *, checksum: str | None = None) -> Path:
-    parser = directory / name
-    parser.write_bytes(data)
-    digest = checksum if checksum is not None else hashlib.sha256(data).hexdigest()
-    (directory / (name + ".sha256")).write_text(digest + "\n")
-    return parser
+def _write(directory: Path, name: str, data: bytes) -> str:
+    (directory / name).write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
 
 
-def test_verify_libs_accepts_matching_checksums(tmp_path):
-    _write_parser(tmp_path, "libtree_sitter_python.so", b"python")
-    _write_parser(tmp_path, "libtree_sitter_go.so", b"go")
-    parsers = bake.verify_libs(tmp_path)
-    assert [p.name for p in parsers] == ["libtree_sitter_go.so", "libtree_sitter_python.so"]
+def test_verify_against_lock_accepts_matching_files(tmp_path):
+    expected = {
+        "libtree_sitter_python.so": _write(tmp_path, "libtree_sitter_python.so", b"python"),
+        "libtree_sitter_go.so": _write(tmp_path, "libtree_sitter_go.so", b"go"),
+    }
+    parsers = bake.verify_against_lock(tmp_path, expected)
+    assert sorted(p.name for p in parsers) == sorted(expected)
 
 
-def test_verify_libs_rejects_a_changed_file(tmp_path):
-    parser = _write_parser(tmp_path, "libtree_sitter_python.so", b"python")
-    parser.write_bytes(b"python-tampered")
+def test_verify_against_lock_ignores_downloaded_sha256_files(tmp_path):
+    """A .sha256 file comes from the same release as the parser, so it proves nothing."""
+    expected = {"libtree_sitter_go.so": _write(tmp_path, "libtree_sitter_go.so", b"go")}
+    (tmp_path / "libtree_sitter_go.so.sha256").write_text("0" * 64)
+    assert [p.name for p in bake.verify_against_lock(tmp_path, expected)] == ["libtree_sitter_go.so"]
+
+
+def test_verify_against_lock_rejects_a_changed_file_with_a_matching_sha256_file(tmp_path):
+    """A changed release ships a matching pair. Only the committed hash catches it."""
+    expected = {"libtree_sitter_go.so": hashlib.sha256(b"go").hexdigest()}
+    (tmp_path / "libtree_sitter_go.so").write_bytes(b"go-replaced")
+    (tmp_path / "libtree_sitter_go.so.sha256").write_text(hashlib.sha256(b"go-replaced").hexdigest())
     with pytest.raises(ValueError, match="sha256 is"):
-        bake.verify_libs(tmp_path)
+        bake.verify_against_lock(tmp_path, expected)
 
 
-def test_verify_libs_rejects_a_wrong_checksum_file(tmp_path):
-    _write_parser(tmp_path, "libtree_sitter_python.so", b"python", checksum="0" * 64)
-    with pytest.raises(ValueError, match="sha256 is"):
-        bake.verify_libs(tmp_path)
+def test_verify_against_lock_rejects_a_missing_file(tmp_path):
+    expected = {"libtree_sitter_go.so": hashlib.sha256(b"go").hexdigest()}
+    with pytest.raises(ValueError, match="missing: libtree_sitter_go.so"):
+        bake.verify_against_lock(tmp_path, expected)
 
 
-def test_verify_libs_rejects_a_file_with_no_checksum(tmp_path):
-    (tmp_path / "libtree_sitter_python.so").write_bytes(b"python")
-    with pytest.raises(ValueError, match="no .sha256 file"):
-        bake.verify_libs(tmp_path)
+def test_verify_against_lock_rejects_an_extra_file(tmp_path):
+    _write(tmp_path, "libtree_sitter_extra.so", b"extra")
+    with pytest.raises(ValueError, match="not in the lock file: libtree_sitter_extra.so"):
+        bake.verify_against_lock(tmp_path, {})
 
 
-def test_verify_libs_rejects_an_empty_directory(tmp_path):
-    with pytest.raises(ValueError, match="no parser files"):
-        bake.verify_libs(tmp_path)
+def test_lock_file_matches_the_dockerfile_pin():
+    lock = json.loads((REPO_ROOT / "config" / "tree-sitter-parsers.lock.json").read_text())
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text()
+    assert f"ARG TREE_SITTER_LANGUAGE_PACK_VERSION={lock['pack_version']}\n" in dockerfile
+
+
+def test_lock_file_covers_both_image_platforms_with_the_same_parsers():
+    lock = json.loads((REPO_ROOT / "config" / "tree-sitter-parsers.lock.json").read_text())
+    assert set(lock["platforms"]) == {"linux-x86_64", "linux-aarch64"}
+    names = [set(entry["files"]) for entry in lock["platforms"].values()]
+    assert names[0] == names[1] and names[0]
+    for entry in lock["platforms"].values():
+        assert len(entry["bundle_sha256"]) == 64
+        assert all(len(h) == 64 for h in entry["files"].values())
 
 
 def test_used_grammars_covers_every_grammar_table():
