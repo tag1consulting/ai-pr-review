@@ -20,7 +20,7 @@ import httpx
 
 from ai_pr_review.findings.models import Finding
 from ai_pr_review.review.fork_gate import ForkGateFacts
-from ai_pr_review.vcs._blockers import PriorBlocker, PriorBlockers, StaleScope
+from ai_pr_review.vcs._blockers import PriorBlocker, PriorBlockers, StaleScope, WaivedBlocker
 from ai_pr_review.vcs._body import (
     GITHUB_MAX_BODY_SIZE,
     SLASH_COMMANDS_DOC_URL,
@@ -46,6 +46,7 @@ from ai_pr_review.vcs._thread import (
     first_comment_body as _first_comment_body,
 )
 from ai_pr_review.vcs._upsert import advance_sha_marker, upsert_comment
+from ai_pr_review.vcs._waivers import Waiver, build_waivers_marker
 from ai_pr_review.vcs.http import RecordingClient, RetryPolicy, TapeRecorder
 from ai_pr_review.vcs.marker import (
     ID_MAP_MARKER_PREFIX,
@@ -355,6 +356,13 @@ class GitHubConfig:
     # auto-approve review, replies, reactions) is attributed to the bot
     # identity that owns `token` instead of whichever identity owns the PAT.
     elevated_token: str | None = None
+    # `AI_AUTHOR_VERDICT_ROLE`: `none`, `maintain` or `admin`. With a role set, the PR author may
+    # waive findings on their own PR (see `vcs/_waivers.py`). The default honors no waiver.
+    author_verdict_role: str = "none"
+
+
+# A waivers marker larger than this is dropped (the waivers then lapse, which is safe).
+_MAX_WAIVERS_MARKER_BYTES = 24_000
 
 
 def _build_http_client(
@@ -413,6 +421,9 @@ class _PriorReviewState:
     all_threads: list[PriorThread]
     threads_fetch_complete: bool
     known_fingerprints: frozenset[str]
+    # Every author waiver on record, honored or not. The review body carries them forward, so a
+    # waiver that lapsed (setting off, role lost) comes back when the condition returns.
+    waivers: dict[str, Waiver] = field(default_factory=dict)
 
 
 @dataclass
@@ -1176,7 +1187,20 @@ class GitHubProvider:
             all_threads=all_threads,
             threads_fetch_complete=threads_fetch_complete,
             known_fingerprints=prior_known_fps,
+            waivers=self._carried_waivers(reviews) if canonical is not None else {},
         )
+
+    def _carried_waivers(self, reviews: Sequence[Mapping[str, Any]]) -> dict[str, Waiver]:
+        """Waivers to write into the rebuilt review body. Fail-soft: none on any error."""
+        from ai_pr_review.vcs._waivers import merge_waivers
+
+        if self.config.author_verdict_role == "none":
+            return {}
+        try:
+            return merge_waivers(reviews)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("github: could not read earlier waivers, none are carried: %s", exc)
+            return {}
 
     def _apply_classification_side_effects(
         self,
@@ -1803,6 +1827,7 @@ class GitHubProvider:
             verdicts=updated_verdicts,
             judge_map=judge_map,
             headline_map=headline_map,
+            waivers=prior_state.waivers,
         )
 
         if action == "put" and canonical is not None:
@@ -2097,6 +2122,7 @@ class GitHubProvider:
         verdicts: dict[str, str],
         judge_map: dict[str, dict[str, object]] | None = None,
         headline_map: dict[str, tuple[str, bool]] | None = None,
+        waivers: Mapping[str, Waiver] | None = None,
     ) -> str:
         """Truncate `body` to GitHub's limit, then append the inline-ownership
         marker plus (space permitting) the id-map, judge-map, and verdicts
@@ -2166,10 +2192,30 @@ class GitHubProvider:
         headline_map_reserve = (
             len(headline_map_marker.encode("utf-8")) + 1 if headline_map_marker else 0
         )
+        # Author waivers (`vcs/_waivers.py`). Dropping the marker only makes the waivers lapse,
+        # so it is the first to go when space is tight.
+        waivers_marker = ""
+        if waivers:
+            try:
+                waivers_marker = build_waivers_marker(waivers)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("github: failed to build waivers marker: %s", exc)
+        waivers_reserve = len(waivers_marker.encode("utf-8")) + 1 if waivers_marker else 0
         reserve = (
             inline_reserve + id_map_reserve + judge_map_reserve + verdicts_reserve
-            + headline_map_reserve
+            + headline_map_reserve + waivers_reserve
         )
+        if waivers_marker and (
+            waivers_reserve > _MAX_WAIVERS_MARKER_BYTES
+            or reserve > GITHUB_MAX_BODY_SIZE - _MIN_BODY_BYTES
+        ):
+            _log.warning(
+                "github: waivers marker (%d bytes) does not fit in the review body; "
+                "dropping it, so the author waivers lapse this cycle", waivers_reserve,
+            )
+            waivers_marker = ""
+            reserve -= waivers_reserve
+            waivers_reserve = 0
 
         # Display-only (#1049): the first marker to go when space is tight.
         # Without it a dismissal falls back to a plain count decrement.
@@ -2194,6 +2240,7 @@ class GitHubProvider:
             judge_map_reserve = 0
             reserve = (
                 inline_reserve + id_map_reserve + verdicts_reserve + headline_map_reserve
+                + waivers_reserve
             )
 
         if id_map_marker and reserve > GITHUB_MAX_BODY_SIZE - _MIN_BODY_BYTES:
@@ -2205,7 +2252,7 @@ class GitHubProvider:
             )
             id_map_marker = ""
             id_map_reserve = 0
-            reserve = inline_reserve + verdicts_reserve + headline_map_reserve
+            reserve = inline_reserve + verdicts_reserve + headline_map_reserve + waivers_reserve
 
         if verdicts_marker and reserve > GITHUB_MAX_BODY_SIZE - _MIN_BODY_BYTES:
             _log.warning(
@@ -2231,6 +2278,8 @@ class GitHubProvider:
             body += "\n" + headline_map_marker
         if verdicts_marker:
             body += "\n" + verdicts_marker
+        if waivers_marker:
+            body += "\n" + waivers_marker
         return body
 
     def _try_put_canonical(
@@ -2506,7 +2555,11 @@ class GitHubProvider:
         try:
             reviews = self.list_bot_reviews()
             thread_nodes = self.fetch_review_threads()
-            blockers = self._prior_blockers_from(reviews, thread_nodes)
+            honored = self._honored_waivers(reviews)
+            waived: list[WaivedBlocker] = []
+            blockers = self._prior_blockers_from(
+                reviews, thread_nodes, waivers=honored, waived_out=waived
+            )
         except Exception as exc:  # noqa: BLE001 -- fail closed on any error
             _log.warning(
                 "github: could not read earlier findings, so APPROVE is blocked "
@@ -2519,12 +2572,48 @@ class GitHubProvider:
                 "this run: %s", "; ".join(self._errors[errors_before:]),
             )
             return PriorBlockers.unknown()
-        return PriorBlockers(blockers=blockers, hint=_PRIOR_BLOCKER_HINT)
+        return PriorBlockers(
+            blockers=blockers, hint=_PRIOR_BLOCKER_HINT,
+            waived=tuple(waived), honored_waivers=honored,
+        )
+
+    def _honored_waivers(self, reviews: Sequence[Mapping[str, Any]]) -> dict[str, Waiver]:
+        """The author waivers that count this run (`AI_AUTHOR_VERDICT_ROLE`).
+
+        A waiver counts only while the setting is on, its actor is the current PR author, and the
+        actor's current role meets the setting. Each condition is read fresh, one role lookup per
+        distinct actor. Any failure drops the waiver, so the finding blocks again.
+        """
+        from ai_pr_review.vcs._permission import author_verdict_role_allows
+        from ai_pr_review.vcs._waivers import merge_waivers
+
+        setting = self.config.author_verdict_role
+        if setting == "none":
+            return {}
+        waivers = merge_waivers(reviews)
+        if not waivers:
+            return {}
+        author = self.get_pr_author()
+        if not author:
+            return {}
+        allowed: dict[str, bool] = {}
+        for waiver in waivers.values():
+            actor = waiver.actor.lower()
+            if actor not in allowed:
+                if actor != author.lower():
+                    allowed[actor] = False
+                else:
+                    permission, role_name = self.get_collaborator_role(waiver.actor)
+                    allowed[actor] = author_verdict_role_allows(setting, permission, role_name)
+        return {fp: w for fp, w in waivers.items() if allowed[w.actor.lower()]}
 
     def _prior_blockers_from(
         self,
         reviews: Sequence[Mapping[str, Any]],
         thread_nodes: Sequence[Mapping[str, Any]],
+        *,
+        waivers: Mapping[str, Waiver] | None = None,
+        waived_out: list[WaivedBlocker] | None = None,
     ) -> tuple[PriorBlocker, ...]:
         """Pure part of `prior_blocking_findings`: join review bodies and
         threads that the caller already fetched (all bot-authored)."""
@@ -2554,6 +2643,8 @@ class GitHubProvider:
             thread_items=thread_items,
             verdicts=merge_verdicts(reviews),
             id_map=_parse_existing_ids(bodies),
+            waivers=waivers,
+            waived_out=waived_out,
         )
 
     def fetch_review_threads(self) -> list[dict[str, Any]]:
@@ -3203,7 +3294,11 @@ class GitHubProvider:
         if len(self._errors) != errors_before:
             return 0
         try:
-            open_blockers = self._prior_blockers_from(reviews, threads)
+            # A finding under an honored author waiver no longer blocks, so a stale
+            # CHANGES_REQUESTED review can go. The waiver never produces an APPROVE.
+            open_blockers = self._prior_blockers_from(
+                reviews, threads, waivers=self._honored_waivers(reviews), waived_out=[]
+            )
         except Exception as exc:  # noqa: BLE001 -- fail closed on any error
             _log.warning("github: could not read open findings, dismissing no review: %s", exc)
             return 0

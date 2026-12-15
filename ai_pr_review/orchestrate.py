@@ -184,9 +184,19 @@ def _apply_waivers(
     if not prior.honored_waivers:
         return prior, kept
     try:
-        prior = prior.without_recurred_fixed({fingerprint(f) for f in raw_findings})
-        waived = set(prior.honored_waivers)
-        return prior, [f for f in kept if fingerprint(f) not in waived]
+        # `kept` has been through the roll-up and merge steps, so its fingerprints can differ from
+        # the raw ones. A recurrence in either set lapses a `fixed` waiver.
+        seen = {fingerprint(f) for f in (*raw_findings, *kept)}
+        prior = prior.without_recurred_fixed(seen)
+        rank = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
+        waivers = prior.honored_waivers
+
+        def _covered(f: Finding) -> bool:
+            waiver = waivers.get(fingerprint(f))
+            # A waiver covers the severity it was recorded at. A worse finding needs a new decision.
+            return waiver is not None and rank.get(f.severity, -1) >= rank.get(waiver.severity, -1)
+
+        return prior, [f for f in kept if not _covered(f)]
     except Exception as exc:  # noqa: BLE001 -- fail closed: keep every finding
         logger.warning("waiver filtering failed, findings stay in the review: %s", exc)
         return prior, kept

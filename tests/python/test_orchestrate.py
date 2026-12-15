@@ -2104,3 +2104,23 @@ def test_an_unwaived_blocker_beside_a_waiver_still_blocks(tmp_path: Path) -> Non
     )
     result = _run_clean(provider, tmp_path)
     assert result.outcome.may_approve is False
+
+
+def test_a_worse_finding_is_not_hidden_by_a_waiver_of_a_lower_severity(tmp_path: Path) -> None:
+    from ai_pr_review.vcs._blockers import WaivedBlocker
+    from ai_pr_review.vcs._finding_ids import fingerprint
+    from ai_pr_review.vcs._waivers import Waiver
+
+    worse = _again().model_copy(update={"severity": "Critical"})
+    fp = fingerprint(worse)
+    waiver = Waiver(fingerprint=fp, actor="maint", command="false-positive", severity="High")
+    prior = PriorBlockers(
+        waived=(WaivedBlocker(blocker=PriorBlocker(severity="High", fingerprint=fp), waiver=waiver),),
+        honored_waivers={fp: waiver},
+    )
+    result = _run_clean(
+        _FakeProvider(prior=prior), tmp_path, diff_text=_DB_DIFF,
+        cfg=OrchestrationConfig(is_incremental=False, extra_findings=(worse,)),
+    )
+    assert len(result.findings) == 1
+    assert result.outcome.event == "REQUEST_CHANGES" and result.outcome.may_approve is False

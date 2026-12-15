@@ -12,6 +12,7 @@ import logging
 import os
 
 from ai_pr_review.config import _bool_env, _int_env
+from ai_pr_review.vcs._permission import normalize_author_verdict_role
 from ai_pr_review.vcs.bitbucket import (
     BitbucketConfig,
     BitbucketProvider,
@@ -158,6 +159,7 @@ def _build_github_from_env() -> GitHubProvider:
     config = GitHubConfig(
         owner=owner, repo=name, pr_number=pr_number, token=token, base_url=base_url,
         canonical_reuse=canonical_reuse, elevated_token=elevated_token,
+        author_verdict_role=normalize_author_verdict_role(os.environ.get("AI_AUTHOR_VERDICT_ROLE", "")),
         **({"bot_login": bot_login} if bot_login else {}),
     )
     return GitHubProvider(
