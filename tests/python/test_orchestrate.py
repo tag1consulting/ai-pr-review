@@ -2039,3 +2039,68 @@ def test_blocker_without_a_location_never_clears_on_rereview(tmp_path: Path) -> 
     )
     result = _run_clean(_FakeProvider(prior=prior), tmp_path, diff_text=_DB_DIFF, cfg=_FULL)
     assert result.outcome.event == "COMMENT"
+
+
+# ---------------------------------------------------------------------------
+# Author waivers (AI_AUTHOR_VERDICT_ROLE): green gate, never an APPROVE
+# ---------------------------------------------------------------------------
+
+
+def _waived_prior(command: str = "false-positive") -> PriorBlockers:
+    from ai_pr_review.vcs._blockers import WaivedBlocker
+    from ai_pr_review.vcs._finding_ids import fingerprint
+    from ai_pr_review.vcs._waivers import Waiver
+
+    fp = fingerprint(_again())
+    waiver = Waiver(fingerprint=fp, actor="maint", command=command, severity="High", finding_id=3)
+    blocker = PriorBlocker(severity="High", finding_id=3, fingerprint=fp)
+    return PriorBlockers(
+        waived=(WaivedBlocker(blocker=blocker, waiver=waiver),),
+        honored_waivers={fp: waiver},
+    )
+
+
+def test_a_waiver_in_force_comments_keeps_the_gate_green_and_lists_the_waiver(tmp_path: Path) -> None:
+    provider = _FakeProvider(prior=_waived_prior())
+    result = _run_clean(provider, tmp_path)
+    assert result.outcome.event == "COMMENT"
+    assert result.outcome.may_approve is True
+    posted = provider.findings_calls[0]
+    assert posted["event"] == "COMMENT"
+    assert "F3" in posted["usage_warning"] and "maint" in posted["usage_warning"]
+
+
+def test_a_waived_finding_found_again_is_not_posted_and_does_not_request_changes(
+    tmp_path: Path,
+) -> None:
+    provider = _FakeProvider(prior=_waived_prior())
+    result = _run_clean(
+        provider, tmp_path, diff_text=_DB_DIFF,
+        cfg=OrchestrationConfig(is_incremental=False, extra_findings=(_again(),)),
+    )
+    assert result.outcome.event == "COMMENT"
+    assert result.outcome.may_approve is True
+    assert result.findings == []
+
+
+def test_a_fixed_waiver_lapses_when_the_same_finding_comes_back(tmp_path: Path) -> None:
+    provider = _FakeProvider(prior=_waived_prior("fixed"))
+    result = _run_clean(
+        provider, tmp_path, diff_text=_DB_DIFF,
+        cfg=OrchestrationConfig(is_incremental=False, extra_findings=(_again(),)),
+    )
+    assert result.outcome.may_approve is False
+    assert result.outcome.event == "REQUEST_CHANGES"
+    assert len(result.findings) == 1
+
+
+def test_an_unwaived_blocker_beside_a_waiver_still_blocks(tmp_path: Path) -> None:
+    waived = _waived_prior()
+    provider = _FakeProvider(
+        prior=PriorBlockers(
+            blockers=(PriorBlocker(severity="Critical", finding_id=9),),
+            waived=waived.waived, honored_waivers=waived.honored_waivers,
+        )
+    )
+    result = _run_clean(provider, tmp_path)
+    assert result.outcome.may_approve is False

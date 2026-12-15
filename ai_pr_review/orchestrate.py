@@ -38,6 +38,8 @@ from ai_pr_review.vcs._blockers import (
     drop_rereviewed,
     render_notice,
 )
+from ai_pr_review.vcs._finding_ids import fingerprint
+from ai_pr_review.vcs._waivers import render_waived_notice
 from ai_pr_review.vcs.http import RetryExhaustedError
 from ai_pr_review.vcs.protocol import (
     DiffContext,
@@ -168,6 +170,26 @@ def _load_prior_blockers(provider: VcsProvider) -> PriorBlockers:
             prior.known, ",".join(b.label for b in prior.blockers) or "-",
         )
     return prior
+
+
+def _apply_waivers(
+    prior: PriorBlockers, kept: list[Finding], raw_findings: Sequence[Finding]
+) -> tuple[PriorBlockers, list[Finding]]:
+    """Honor the author waivers for this run (`AI_AUTHOR_VERDICT_ROLE`).
+
+    A `fixed` waiver whose finding is reported again unchanged stops counting. A finding
+    under a waiver in force is dropped from `kept`, so it neither drives REQUEST_CHANGES
+    nor gets posted again. The waiver never lets the bot approve, see `classify_review_outcome`.
+    """
+    if not prior.honored_waivers:
+        return prior, kept
+    try:
+        prior = prior.without_recurred_fixed({fingerprint(f) for f in raw_findings})
+        waived = set(prior.honored_waivers)
+        return prior, [f for f in kept if fingerprint(f) not in waived]
+    except Exception as exc:  # noqa: BLE001 -- fail closed: keep every finding
+        logger.warning("waiver filtering failed, findings stay in the review: %s", exc)
+        return prior, kept
 
 
 TokenRenderer = Callable[
@@ -328,10 +350,12 @@ def _post_skip(
                     "(head_sha=%s); proceeding without rollup: %s",
                     diff.head_sha, exc, exc_info=True,
                 )
+    skip_prior, kept = _apply_waivers(_load_prior_blockers(provider), kept, cfg.extra_findings)
     outcome = cap_review_outcome(
         classify_review_outcome(
             [_AsFindingLike(f) for f in kept], [f.name for f in failed_agents], cfg.mode,
-            prior_blockers=_load_prior_blockers(provider).labels(),
+            prior_blockers=skip_prior.labels(),
+            prior_waived=skip_prior.waiver_labels(),
         ),
         cfg.approval_ceiling,
     )
@@ -565,12 +589,14 @@ async def run_review(
             # A finding with no line number still keeps a blocker on its file.
             [(f.file, f.line or 0) for f in raw_findings if f.file],
         )
+    prior_blockers, kept = _apply_waivers(prior_blockers, kept, raw_findings)
     outcome = cap_review_outcome(
         classify_review_outcome(
             [_AsFindingLike(f) for f in kept],
             [f.name for f in failures],
             cfg.mode,
             prior_blockers=prior_blockers.labels(),
+            prior_waived=prior_blockers.waiver_labels(),
         ),
         cfg.approval_ceiling,
     )
@@ -612,6 +638,11 @@ async def run_review(
     blocker_notice = render_notice(prior_blockers)
     if blocker_notice:
         usage_warning = blocker_notice + ("\n\n" + usage_warning if usage_warning else "")
+    # The waived list is visible to the reviewers, and the waivers marker carries the
+    # records themselves, so the next run still honors them.
+    waived_notice = render_waived_notice(prior_blockers.honored_waivers.values())
+    if waived_notice:
+        usage_warning = waived_notice + ("\n\n" + usage_warning if usage_warning else "")
 
     # GHSA-2p82-w46c-x48v: say in the review body how many findings suppression
     # rules hid, and which rules. It joins the warnings segment, so no provider changes.
