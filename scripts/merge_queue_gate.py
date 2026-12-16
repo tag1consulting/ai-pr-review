@@ -161,7 +161,7 @@ def cmd_policy_gate() -> int:
         print("ERROR: the PR head commit is not a full SHA", file=sys.stderr)
         return 1
     single, single_reason = _single_entry_check(repo, base_sha, merge_sha, pr_sha)
-    runs = _gh_json(f"repos/{repo}/commits/{pr_sha}/check-runs?check_name=ai-pr-review%2Fpolicy-gate&per_page=100")
+    runs = _gh_json(f"repos/{repo}/commits/{pr_sha}/check-runs?check_name=ai-pr-review%2Fpolicy-gate&filter=all&per_page=100")
     satisfied = single and gate_satisfied(runs.get("check_runs", []))
     conclusion = "success" if satisfied else "failure"
     summary = (
