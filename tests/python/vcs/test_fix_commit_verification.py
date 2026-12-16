@@ -138,3 +138,11 @@ def test_a_finding_with_no_file_cannot_be_cleared_with_fixed_by_the_author() -> 
     full, why = provider.verify_fix_commit(LATER, path="", reported_commit=REVIEWED)
     assert full == "" and "no file to check" in why
     assert isinstance(provider, GitHubProvider)
+
+
+def test_a_commit_list_at_the_api_cap_refuses_with_an_explicit_reason() -> None:
+    world = _world()
+    many = [f"{i:040x}" for i in range(250)]
+    fix = _Fix(world, commits=many, files={})
+    result = _run(fix, LATER)
+    assert result.verdict_refused is True and "too many commits" in result.reply

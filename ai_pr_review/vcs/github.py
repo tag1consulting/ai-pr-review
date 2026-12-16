@@ -361,6 +361,9 @@ class GitHubConfig:
     author_verdict_role: str = "none"
 
 
+# GitHub's `GET /pulls/{n}/commits` returns at most this many commits.
+_PR_COMMITS_API_CAP = 250
+
 # A waivers marker larger than this is dropped (the waivers then lapse, which is safe).
 _MAX_WAIVERS_MARKER_BYTES = 24_000
 
@@ -3093,17 +3096,27 @@ class GitHubProvider:
                     "GET", f"{self._pull_request_url()}/commits", params={"per_page": 100, "page": page}
                 )
                 if resp.status_code >= 400:
+                    _log.warning("github: verify_fix_commit: commits list gave HTTP %s", resp.status_code)
                     return "", "could not read the commits of this pull request"
                 batch = resp.json()
                 if not isinstance(batch, list):
+                    _log.warning("github: verify_fix_commit: commits list was not a list")
                     return "", "could not read the commits of this pull request"
                 shas.extend(str(x.get("sha", "")).lower() for x in batch if isinstance(x, dict))
                 if len(batch) < 100:
                     break
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, ValueError) as exc:
+            _log.warning("github: verify_fix_commit: could not read the commits: %r", exc)
             return "", "could not read the commits of this pull request"
         matches = [s for s in shas if s.startswith(wanted)]
         if len(matches) != 1:
+            # GitHub's pull request commits endpoint returns at most 250 commits. At or past the
+            # cap, a missing SHA may be a read limit, not a real mismatch.
+            if len(shas) >= _PR_COMMITS_API_CAP:
+                return "", (
+                    "cannot be verified, this pull request has too many commits for the "
+                    "commit list to be complete"
+                )
             return "", f"`{wanted[:12]}` is not a commit of this pull request"
         full = matches[0]
         if not reported_commit or not re.fullmatch(r"[0-9a-fA-F]{40}", reported_commit):
@@ -3115,12 +3128,14 @@ class GitHubProvider:
                 "GET", f"/repos/{c.owner}/{c.repo}/compare/{reported_commit.lower()}...{full}"
             )
             if cmp_resp.status_code >= 400:
+                _log.warning("github: verify_fix_commit: compare gave HTTP %s", cmp_resp.status_code)
                 return "", (
                     "cannot be placed after the last review, the reviewed commit is not an "
                     "ancestor of it (a force push can cause this)"
                 )
             cmp = cmp_resp.json()
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, ValueError) as exc:
+            _log.warning("github: verify_fix_commit: could not compare: %r", exc)
             return "", "could not compare the fix commit with the reviewed commit"
         if not (
             isinstance(cmp, dict) and cmp.get("status") == "ahead"
@@ -3134,9 +3149,11 @@ class GitHubProvider:
             try:
                 resp = self.client.request("GET", f"/repos/{c.owner}/{c.repo}/commits/{full}")
                 if resp.status_code >= 400:
+                    _log.warning("github: verify_fix_commit: fix commit gave HTTP %s", resp.status_code)
                     return "", "could not read the fix commit"
                 files = resp.json().get("files") or []
-            except (httpx.HTTPError, ValueError, AttributeError):
+            except (httpx.HTTPError, ValueError, AttributeError) as exc:
+                _log.warning("github: verify_fix_commit: could not read the fix commit: %r", exc)
                 return "", "could not read the fix commit"
             names = {
                 n for f in files if isinstance(f, dict)
