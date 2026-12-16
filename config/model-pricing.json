@@ -178,7 +178,7 @@
     "cache_read_rate": 500000
   },
   {
-    "patterns": ["(?:^|/)gpt-6\\.3-astra"],
+    "patterns": ["(?:^|[/.:])gpt-6\\.3-astra(?!-(?:mini|nano|pro))"],
     "display_name": "GPT-6.3 Astra",
     "input_rate": 8000000,
     "output_rate": 40000000,
