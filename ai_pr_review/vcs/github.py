@@ -3573,6 +3573,9 @@ def _build_inline_comment_body(
 
     Parameters
     ----------
+    f:
+        The finding to render: its severity, source, text, remediation and the
+        location the marker records.
     finding_id:
         Optional stable per-PR ID (e.g. 3 → ``**[F3]**``).  When provided,
         the token is inserted between severity and source tag, mirroring
