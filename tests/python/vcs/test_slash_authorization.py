@@ -901,26 +901,32 @@ def test_a_high_finding_needs_a_written_reason_from_the_author() -> None:
     assert world.review_puts == [] and world.dismissals == 0
 
 
-def test_fixed_from_the_author_needs_the_full_commit_sha() -> None:
+def test_fixed_from_the_author_needs_a_sha_that_the_pull_request_contains() -> None:
+    from .test_fix_commit_verification import LATER, REVIEWED, _Fix
+
     world = _waiver_world(("admin", "admin"))
-    short = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="fixed",
+    fix = _Fix(world, commits=[REVIEWED, LATER], files={LATER: ["api.py"]})
+    short = dismiss_by_finding_id(_provider(fix.handler), 4, actor="bob", command="fixed",
                                   author_verdict_role="admin", commit_sha="abc1234")
-    assert short.verdict_refused is True and "40-character commit SHA" in short.reply
+    assert short.verdict_refused is True and "not a commit of this pull request" in short.reply
     assert world.review_puts == []
-    ok = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="fixed",
-                               author_verdict_role="admin", commit_sha=_SHA40)
+    ok = dismiss_by_finding_id(_provider(fix.handler), 4, actor="bob", command="fixed",
+                               author_verdict_role="admin", commit_sha=LATER)
     assert ok.verdict_refused is False and ok.pr_approved is False
 
 
 def test_the_author_exception_applies_to_an_inline_reply_too() -> None:
     from ai_pr_review.vcs._waivers import extract_waivers
 
+    from .test_fix_commit_verification import LATER, REVIEWED, _Fix
+
     world = _waiver_world(("admin", "admin"))
-    result = dismiss_inline_reply(_provider(world.handler), 77, None, actor="bob", command="fixed",
-                                  author_verdict_role="admin", commit_sha=_SHA40)
+    fix = _Fix(world, commits=[REVIEWED, LATER], files={LATER: ["api.py"]})
+    result = dismiss_inline_reply(_provider(fix.handler), 77, None, actor="bob", command="fixed",
+                                  author_verdict_role="admin", commit_sha=LATER)
     assert result.verdict_refused is False and result.author_exception == "admin"
     assert result.thread_resolved is True
-    assert extract_waivers(world.review_body)[world.waiver_fp].sha == _SHA40
+    assert extract_waivers(world.review_body)[world.waiver_fp].sha == LATER
     assert result.feedback_eligible is False
 
 

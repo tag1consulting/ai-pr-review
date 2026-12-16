@@ -3071,6 +3071,61 @@ class GitHubProvider:
         *login*. ``("", "")`` when it cannot be read (see ``vcs/_permission.py``)."""
         return fetch_role(self.client, self.config.owner, self.config.repo, login)
 
+    def verify_fix_commit(
+        self, sha: str, *, path: str, reported_commit: str | None
+    ) -> tuple[str, str]:
+        """Check a claimed fix commit against this pull request.
+
+        Returns ``(full_sha, "")`` when *sha* (a 7 to 40 character prefix) names one commit of
+        this pull request, that commit comes after *reported_commit* (the commit the bot last
+        reviewed the finding on), and it changes *path*. Otherwise ``("", reason)``. It checks that
+        a later commit touched the finding's file. It cannot show that the finding is gone, which
+        the next review decides. Any read failure is a refusal.
+        """
+        c = self.config
+        wanted = (sha or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{7,40}", wanted):
+            return "", "needs the commit SHA of the fix, for example `/ai-pr-review fixed F3 <sha>`"
+        shas: list[str] = []
+        try:
+            for page in range(1, 11):
+                resp = self.client.request(
+                    "GET", f"{self._pull_request_url()}/commits", params={"per_page": 100, "page": page}
+                )
+                if resp.status_code >= 400:
+                    return "", "could not read the commits of this pull request"
+                batch = resp.json()
+                if not isinstance(batch, list):
+                    return "", "could not read the commits of this pull request"
+                shas.extend(str(x.get("sha", "")).lower() for x in batch if isinstance(x, dict))
+                if len(batch) < 100:
+                    break
+        except (httpx.HTTPError, ValueError):
+            return "", "could not read the commits of this pull request"
+        matches = [s for s in shas if s.startswith(wanted)]
+        if len(matches) != 1:
+            return "", f"`{wanted[:12]}` is not a commit of this pull request"
+        full = matches[0]
+        if not reported_commit or reported_commit.lower() not in shas:
+            return "", "cannot be placed after the last review (the reviewed commit is no longer in the pull request)"
+        if shas.index(full) <= shas.index(reported_commit.lower()):
+            return "", f"`{full[:12]}` is not after the commit the bot reviewed, so it cannot fix the finding"
+        if path:
+            try:
+                resp = self.client.request("GET", f"/repos/{c.owner}/{c.repo}/commits/{full}")
+                if resp.status_code >= 400:
+                    return "", "could not read the fix commit"
+                files = resp.json().get("files") or []
+            except (httpx.HTTPError, ValueError, AttributeError):
+                return "", "could not read the fix commit"
+            names = {
+                n for f in files if isinstance(f, dict)
+                for n in (f.get("filename"), f.get("previous_filename")) if isinstance(n, str)
+            }
+            if path not in names:
+                return "", f"`{full[:12]}` does not change `{path}`, the file of the finding"
+        return full, ""
+
     def get_pr_author(self) -> str | None:
         """The login of the pull request author, read fresh. ``None`` when it cannot be read."""
         try:

@@ -357,6 +357,41 @@ _AUTHOR_NO_BLOCK_NOTE = (
 )
 
 
+def _check_author_fix(
+    provider: GitHubProvider, finding_id: int, *, actor: str, commit_sha: str, errors_before: int
+) -> tuple[str, DismissResult | None]:
+    """Verify an author's `fixed <sha>` against the pull request. Returns `(full_sha, refusal)`.
+
+    The bot never checked the SHA for other users. For the author it must name a commit of this
+    pull request, pushed after the last review that listed the finding, that changes the
+    finding's file. Runs before anything changes.
+    """
+    from ai_pr_review.vcs._canonical import fingerprint_location
+
+    def refuse(why: str) -> tuple[str, DismissResult]:
+        return "", DismissResult(
+            reply=f"@{actor} the pull request author's `fixed` {why}. Nothing was changed.",
+            verdict_refused=True,
+            errors=tuple(provider._errors[errors_before:]),
+        )
+
+    mark = len(provider._errors)
+    reviews = provider.list_bot_reviews()
+    if len(provider._errors) != mark:
+        return refuse("could not be checked, the earlier reviews could not be read")
+    bodies = [str(r.get("body") or "") for r in reviews]
+    fp = fingerprint_for_finding_id(bodies, finding_id)
+    path = fingerprint_location(fp)[0] if fp else ""
+    reported = None
+    if fp:
+        for r in sorted(reviews, key=lambda r: int(r["id"]) if isinstance(r.get("id"), int) else 0, reverse=True):
+            if fp in str(r.get("body") or "") and isinstance(r.get("commit_id"), str):
+                reported = r["commit_id"]
+                break
+    full, why = provider.verify_fix_commit(commit_sha, path=path, reported_commit=reported)
+    return (full, None) if not why else refuse(why)
+
+
 def _plan_author_waiver(
     provider: GitHubProvider,
     finding_id: int,
@@ -1210,6 +1245,13 @@ def _dismiss_by_finding_id(
     if author_mode:
         approve_allowed = False
         assert ctx is not None
+        if command == "fixed":
+            commit_sha, fix_refusal = _check_author_fix(
+                provider, finding_id, actor=actor, commit_sha=commit_sha, errors_before=errors_before
+            )
+            if fix_refusal is not None:
+                ctx.author_exception = ""
+                return fix_refusal
         ctx.waiver, plan_refusal = _plan_author_waiver(
             provider, finding_id, actor=actor, command=command, reason=reason,
             commit_sha=commit_sha, errors_before=errors_before,
@@ -1698,6 +1740,14 @@ def _dismiss_inline_reply(
         approve_allowed = False
         assert ctx is not None
         id_in_body = _ID_RE.search(body)
+        if command == "fixed":
+            commit_sha, fix_refusal = _check_author_fix(
+                provider, int(id_in_body.group(1)) if id_in_body else -1,
+                actor=actor, commit_sha=commit_sha, errors_before=errors_before,
+            )
+            if fix_refusal is not None:
+                ctx.author_exception = ""
+                return fix_refusal
         if id_in_body is not None:
             ctx.waiver, plan_refusal = _plan_author_waiver(
                 provider, int(id_in_body.group(1)), actor=actor, command=command,
