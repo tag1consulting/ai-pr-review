@@ -6,6 +6,8 @@ import logging
 import sys
 import types
 
+import pytest
+
 
 def test_missing_package_is_failsoft(monkeypatch, caplog):
     monkeypatch.setitem(sys.modules, "tree_sitter_language_pack", None)
@@ -54,10 +56,14 @@ def test_missing_tree_sitter_is_failsoft(monkeypatch, caplog):
     assert any("[ai-pr-review] WARNING:" in r.message for r in caplog.records)
 
 
+@pytest.mark.network
 def test_real_grammar_extracts_symbols():
-    """Exercise the real Parser(get_language()) path, not a mock."""
-    import pytest
+    """Exercise the real Parser(get_language()) path, not a mock.
 
+    With tree-sitter-language-pack 2.x the parser downloads on first use, so this
+    test needs the network on a cold cache. The container image bakes the parsers
+    in, and run `pytest -m "not network"` to skip it where there is no network.
+    """
     pytest.importorskip("tree_sitter_language_pack")
     sys.modules.pop("ai_pr_review.context.treesitter", None)
 
