@@ -381,7 +381,9 @@ def _check_author_fix(
         return refuse("could not be checked, the earlier reviews could not be read")
     bodies = [str(r.get("body") or "") for r in reviews]
     fp = fingerprint_for_finding_id(bodies, finding_id)
-    path = fingerprint_location(fp)[0] if fp else ""
+    if not fp:
+        return refuse("could not be checked, the finding was not found in the earlier reviews")
+    path = fingerprint_location(fp)[0]
     reported = None
     if fp:
         for r in sorted(reviews, key=lambda r: int(r["id"]) if isinstance(r.get("id"), int) else 0, reverse=True):

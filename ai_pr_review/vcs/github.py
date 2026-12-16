@@ -3106,10 +3106,30 @@ class GitHubProvider:
         if len(matches) != 1:
             return "", f"`{wanted[:12]}` is not a commit of this pull request"
         full = matches[0]
-        if not reported_commit or reported_commit.lower() not in shas:
-            return "", "cannot be placed after the last review (the reviewed commit is no longer in the pull request)"
-        if shas.index(full) <= shas.index(reported_commit.lower()):
+        if not reported_commit or not re.fullmatch(r"[0-9a-fA-F]{40}", reported_commit):
+            return "", "cannot be placed after the last review, the reviewed commit is unknown"
+        # Ancestry decides the order, not the position in a list: the fix commit must descend
+        # from the commit the bot reviewed and must not be reachable from it.
+        try:
+            cmp_resp = self.client.request(
+                "GET", f"/repos/{c.owner}/{c.repo}/compare/{reported_commit.lower()}...{full}"
+            )
+            if cmp_resp.status_code >= 400:
+                return "", (
+                    "cannot be placed after the last review, the reviewed commit is not an "
+                    "ancestor of it (a force push can cause this)"
+                )
+            cmp = cmp_resp.json()
+        except (httpx.HTTPError, ValueError):
+            return "", "could not compare the fix commit with the reviewed commit"
+        if not (
+            isinstance(cmp, dict) and cmp.get("status") == "ahead"
+            and isinstance(cmp.get("ahead_by"), int) and cmp["ahead_by"] >= 1
+            and cmp.get("behind_by") == 0
+        ):
             return "", f"`{full[:12]}` is not after the commit the bot reviewed, so it cannot fix the finding"
+        if not path:
+            return "", "has no file to check against, so a fix commit cannot be verified for this finding"
         if path:
             try:
                 resp = self.client.request("GET", f"/repos/{c.owner}/{c.repo}/commits/{full}")

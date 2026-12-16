@@ -35,6 +35,14 @@ class _Fix:
             if self.status >= 400:
                 return httpx.Response(self.status, text="no")
             return httpx.Response(200, json=[{"sha": s} for s in self.commits])
+        if req.method == "GET" and "/compare/" in path:
+            base, head = path.rsplit("/", 1)[-1].split("...")
+            order = self.commits
+            if base not in order or head not in order:
+                return httpx.Response(404, text="no")
+            ahead = order.index(head) - order.index(base)
+            status = "ahead" if ahead > 0 else ("identical" if ahead == 0 else "behind")
+            return httpx.Response(200, json={"status": status, "ahead_by": max(ahead, 0), "behind_by": max(-ahead, 0)})
         if req.method == "GET" and "/commits/" in path:
             sha = path.rsplit("/", 1)[-1]
             return httpx.Response(200, json={"sha": sha, "files": [{"filename": f} for f in self.files.get(sha, [])]})
@@ -97,3 +105,36 @@ def test_other_commands_do_not_need_a_sha() -> None:
                                    actor="bob", command="false-positive", author_verdict_role="admin",
                                    reason="stale cache here")
     assert result.verdict_refused is False
+
+
+def test_a_diverged_commit_is_refused_even_if_it_sits_later_in_the_list() -> None:
+    world = _world()
+    fix = _Fix(world, commits=[REVIEWED, LATER], files={LATER: ["api.py"]})
+    original = fix.handler
+
+    def diverged(req: httpx.Request) -> httpx.Response:
+        if "/compare/" in req.url.path:
+            return httpx.Response(200, json={"status": "diverged", "ahead_by": 1, "behind_by": 1})
+        return original(req)
+
+    fix.handler = diverged  # type: ignore[method-assign]
+    result = _run(fix, LATER)
+    assert result.verdict_refused is True and "not after the commit the bot reviewed" in result.reply
+
+
+def test_a_reviewed_commit_that_is_gone_refuses() -> None:
+    world = _world()
+    fix = _Fix(world, commits=[LATER], files={LATER: ["api.py"]})  # REVIEWED is no longer there
+    result = _run(fix, LATER)
+    assert result.verdict_refused is True and "ancestor" in result.reply
+
+
+def test_a_finding_with_no_file_cannot_be_cleared_with_fixed_by_the_author() -> None:
+    from ai_pr_review.vcs.github import GitHubProvider
+
+    world = _world()
+    fix = _Fix(world, commits=[REVIEWED, LATER], files={LATER: ["api.py"]})
+    provider = _provider(fix.handler)
+    full, why = provider.verify_fix_commit(LATER, path="", reported_commit=REVIEWED)
+    assert full == "" and "no file to check" in why
+    assert isinstance(provider, GitHubProvider)
