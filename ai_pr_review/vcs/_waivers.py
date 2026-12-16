@@ -34,6 +34,9 @@ WAIVERS_MARKER_PREFIX: Final[str] = "[//]: # (ai-pr-review-waivers:"
 _WAIVERS_MARKER_RE = re.compile(r"\[//\]: # \(ai-pr-review-waivers:([A-Za-z0-9+/=]+)\)")
 
 WAIVER_COMMANDS: Final[frozenset[str]] = frozenset({"dismiss", "false-positive", "wont-fix", "fixed"})
+# A tombstone. It replaces a waiver that lapsed, so the lapse holds across every older review body
+# that still carries the original (`merge_waivers` lets the newest entry win).
+REVOKED_COMMAND: Final[str] = "revoked"
 SEVERITIES: Final[tuple[str, ...]] = ("Critical", "High", "Medium", "Low")
 # A High or Critical finding cannot be waived without a reason (decision 6).
 REASON_REQUIRED_SEVERITIES: Final[frozenset[str]] = frozenset({"Critical", "High"})
@@ -61,6 +64,10 @@ class Waiver:
     def label(self) -> str:
         """`F<n>` when the finding has an id, else a neutral phrase."""
         return f"F{self.finding_id}" if self.finding_id is not None else "an earlier finding"
+
+    @property
+    def is_revoked(self) -> bool:
+        return self.command == REVOKED_COMMAND
 
     @property
     def is_fixed_claim(self) -> bool:
@@ -109,7 +116,7 @@ def _valid(waiver: Waiver) -> bool:
     return bool(
         waiver.fingerprint
         and is_valid_login(waiver.actor)
-        and waiver.command in WAIVER_COMMANDS
+        and (waiver.command in WAIVER_COMMANDS or waiver.command == REVOKED_COMMAND)
         and waiver.severity in SEVERITIES
         and (not waiver.sha or _SHA_RE.fullmatch(waiver.sha))
     )

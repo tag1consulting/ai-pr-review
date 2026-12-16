@@ -160,7 +160,20 @@ def test_a_recurred_fixed_waiver_is_not_carried_into_the_next_body() -> None:
     provider = _provider(srv, "maintain")
     reviews = provider.list_bot_reviews()
     assert _fp(_CRIT) in provider._carried_waivers(reviews, [])
-    assert _fp(_CRIT) not in provider._carried_waivers(reviews, [_CRIT])
+    assert provider._carried_waivers(reviews, [_CRIT])[_fp(_CRIT)].is_revoked
+
+
+def test_a_revoked_waiver_stays_revoked_even_when_an_older_body_holds_the_original() -> None:
+    from dataclasses import replace
+
+    fixed = Waiver(fingerprint=_fp(_CRIT), actor="maint", command="fixed", severity="Critical",
+                   sha="a" * 40, finding_id=1)
+    old = _prior_review(_prior_review_body(body_only=True) + "\n" + build_waivers_marker({fixed.fingerprint: fixed}))
+    newer = {"id": 300, "user": {"login": _BOT}, "state": "COMMENTED",
+             "body": "x\n" + build_waivers_marker({fixed.fingerprint: replace(fixed, command="revoked")})}
+    srv = _WaiverServer(reviews=[old, newer], threads=[])
+    pb = _provider(srv, "maintain").prior_blocking_findings()
+    assert [b.label for b in pb.blockers] == ["F1"] and pb.waived == ()
 
 
 def test_a_waived_blocker_stays_scannable_so_a_lapse_restores_it() -> None:

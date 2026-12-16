@@ -1206,9 +1206,15 @@ class GitHubProvider:
             return {}
         try:
             posted = {fingerprint(f) for f in findings}
+            from dataclasses import replace as _replace
+
+            from ai_pr_review.vcs._waivers import REVOKED_COMMAND
+
+            # A lapsed `fixed` waiver becomes a tombstone. Older review bodies still hold the
+            # original, and the newest entry wins when the bodies are merged.
             return {
-                fp: w for fp, w in merge_waivers(reviews).items()
-                if not (w.is_fixed_claim and fp in posted)
+                fp: _replace(w, command=REVOKED_COMMAND) if (w.is_fixed_claim and fp in posted) else w
+                for fp, w in merge_waivers(reviews).items()
             }
         except Exception as exc:  # noqa: BLE001
             _log.warning("github: could not read earlier waivers, none are carried: %s", exc)
@@ -2605,7 +2611,7 @@ class GitHubProvider:
         setting = self.config.author_verdict_role
         if setting == "none":
             return {}
-        waivers = merge_waivers(reviews)
+        waivers = {fp: w for fp, w in merge_waivers(reviews).items() if not w.is_revoked}
         if not waivers:
             return {}
         author = self.get_pr_author()
