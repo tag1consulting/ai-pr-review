@@ -412,7 +412,7 @@ jobs:
     # (confirmed live, runs 36458317771/36459484206 both hard-failed the
     # matrix on "not allowed to deploy to e2e-live"). The real safety
     # controls remain in place regardless: this job only runs for an eligible
-    # merge queue entry (a same-repo PR into `stable`, see the `eligibility` job) or an explicit
+    # merge queue entry (a same-repo PR into `stable`, decided by the `decide` job) or an explicit
     # `workflow_dispatch` (never automatically for any other PR or push, see
     # the `on:` trigger's own comment), and `max_cost_usd` caps spend per
     # run.
@@ -521,13 +521,13 @@ jobs:
     steps:
       - name: Evaluate gate
         run: |
-          # Checked BEFORE is_release: eligibility's own offline checks
-          # (ruff/mypy/pytest) run before it ever sets is_release. If
-          # eligibility fails on that step, is_release is never written and
-          # this output resolves to "" -- which used to take the same branch
-          # as "not a merge queue entry" below and exit 0, reporting a broken
-          # harness as a passing gate. A skipped/cancelled eligibility run
-          # is not success either, so it fails here too.
+          # Both upstream jobs must succeed before is_release is read. `decide`
+          # writes is_release, and `eligibility` runs the offline checks
+          # (ruff/mypy/pytest). A failed decide leaves is_release empty, which
+          # used to take the same branch as "not a merge queue entry" below and
+          # exit 0, reporting a broken run as a passing gate. A failed offline
+          # check must fail the gate too. A skipped or cancelled job is not
+          # success either, so each fails here.
           if [ "${{ needs.decide.result }}" != "success" ]; then
             echo "Decide job did not succeed: ${{ needs.decide.result }}"
             exit 1
