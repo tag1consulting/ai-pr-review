@@ -176,21 +176,25 @@ _WAIVER_LINE_DRIFT = 3
 
 
 def _matching_waiver(f: Finding, waivers: Mapping[str, Waiver]) -> Waiver | None:
-    """The waiver that covers *f*: the exact fingerprint, else the same source and file within
-    a few lines. The same drift rule lets a recorded verdict follow a finding that moves, so a
-    waiver is not lost when a push shifts the line or the model rewords the text.
+    """The waiver that covers *f*: the exact fingerprint, else the same finding text from the same
+    source in the same file, a few lines away. The text must be identical (same text hash), so a
+    waiver follows a finding that a push moved but never a different finding that sits nearby.
     """
     exact = waivers.get(fingerprint(f))
     if exact is not None:
         return exact
+    text_hash = fingerprint(f).rsplit("|", 1)[-1]
     best: tuple[int, Waiver] | None = None
     for fp, waiver in waivers.items():
         try:
-            source, path, line, _ = split_fingerprint(fp)
+            source, path, line, waived_hash = split_fingerprint(fp)
             drift = abs(int(line) - int(f.line or 0))
         except ValueError:
             continue
-        close = source == f.source and path == f.file and bool(f.line) and drift <= _WAIVER_LINE_DRIFT
+        close = (
+            source == f.source and path == f.file and waived_hash == text_hash
+            and bool(f.line) and drift <= _WAIVER_LINE_DRIFT
+        )
         if close and (best is None or drift < best[0]):
             best = (drift, waiver)
     return best[1] if best else None
@@ -227,10 +231,18 @@ def _apply_waivers(
         rank = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
         waivers = prior.honored_waivers
 
+        used: set[str] = set()
+
         def _covered(f: Finding) -> bool:
             waiver = _matching_waiver(f, waivers)
-            # A waiver covers the severity it was recorded at. A worse finding needs a new decision.
-            return waiver is not None and rank.get(f.severity, -1) >= rank.get(waiver.severity, -1)
+            # A waiver covers one finding, at the severity it was recorded at. A worse finding, or
+            # a second finding for the same waiver, needs a new decision.
+            if waiver is None or waiver.fingerprint in used:
+                return False
+            if rank.get(f.severity, -1) < rank.get(waiver.severity, -1):
+                return False
+            used.add(waiver.fingerprint)
+            return True
 
         return prior, [f for f in kept if not _covered(f)]
     except Exception as exc:  # noqa: BLE001 -- fail closed: keep every finding

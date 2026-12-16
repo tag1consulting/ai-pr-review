@@ -2139,14 +2139,33 @@ def _waived_prior_for(finding: Finding, *, command: str = "false-positive", seve
 
 def test_a_waiver_follows_a_finding_that_moves_a_few_lines(tmp_path: Path) -> None:
     waived_at = _again(line=11)
-    moved = _again(line=13)  # same agent and file, two lines lower, reworded fingerprint
-    moved = moved.model_copy(update={"finding": "SQL injection (reworded)"})
+    moved = _again(line=13)  # same agent, file and text, two lines lower
     result = _run_clean(
         _FakeProvider(prior=_waived_prior_for(waived_at)), tmp_path, diff_text=_DB_DIFF,
         cfg=OrchestrationConfig(is_incremental=False, extra_findings=(moved,)),
     )
     assert result.findings == []
     assert result.outcome.event == "COMMENT" and result.outcome.may_approve is True
+
+
+def test_a_waiver_does_not_cover_a_reworded_finding_nearby(tmp_path: Path) -> None:
+    waived_at = _again(line=11)
+    other = _again(line=12).model_copy(update={"finding": "A different problem on the next line"})
+    result = _run_clean(
+        _FakeProvider(prior=_waived_prior_for(waived_at)), tmp_path, diff_text=_DB_DIFF,
+        cfg=OrchestrationConfig(is_incremental=False, extra_findings=(other,)),
+    )
+    assert len(result.findings) == 1 and result.outcome.event == "REQUEST_CHANGES"
+
+
+def test_one_waiver_covers_only_one_finding() -> None:
+    from ai_pr_review.orchestrate import _apply_waivers
+
+    waived_at = _again(line=11)
+    prior = _waived_prior_for(waived_at)
+    twin_a, twin_b = _again(line=11), _again(line=13)  # same text twice, one waiver
+    _, kept = _apply_waivers(prior, [twin_a, twin_b], [twin_a, twin_b])
+    assert kept == [twin_b]
 
 
 def test_a_waiver_does_not_follow_a_finding_that_moves_far(tmp_path: Path) -> None:
