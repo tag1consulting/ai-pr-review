@@ -189,3 +189,12 @@ def test_a_waived_blocker_stays_scannable_so_a_lapse_restores_it() -> None:
     waiver = Waiver(fingerprint="fp", actor="maint", command="dismiss", severity="High", finding_id=3)
     notice = render_notice(PriorBlockers(waived=(WaivedBlocker(blocker=blocker, waiver=waiver),)))
     assert (3, "High") in scan_body(notice)
+
+
+def test_a_waiver_the_orchestrator_lapsed_gets_a_tombstone_even_if_the_posted_set_misses_it() -> None:
+    fixed = Waiver(fingerprint=_fp(_CRIT), actor="maint", command="fixed", severity="Critical",
+                   sha="a" * 40, finding_id=1)
+    provider = _provider(_server(fixed), "maintain")
+    reviews = provider.list_bot_reviews()
+    provider.lapsed_waiver_fps = {_fp(_CRIT)}
+    assert provider._carried_waivers(reviews, [])[_fp(_CRIT)].is_revoked

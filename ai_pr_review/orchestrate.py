@@ -173,7 +173,10 @@ def _load_prior_blockers(provider: VcsProvider) -> PriorBlockers:
 
 
 def _apply_waivers(
-    prior: PriorBlockers, kept: list[Finding], raw_findings: Sequence[Finding]
+    prior: PriorBlockers,
+    kept: list[Finding],
+    raw_findings: Sequence[Finding],
+    provider: object | None = None,
 ) -> tuple[PriorBlockers, list[Finding]]:
     """Honor the author waivers for this run (`AI_AUTHOR_VERDICT_ROLE`).
 
@@ -187,7 +190,12 @@ def _apply_waivers(
         # `kept` has been through the roll-up and merge steps, so its fingerprints can differ from
         # the raw ones. A recurrence in either set lapses a `fixed` waiver.
         seen = {fingerprint(f) for f in (*raw_findings, *kept)}
+        before = set(prior.honored_waivers)
         prior = prior.without_recurred_fixed(seen)
+        lapsed = before - set(prior.honored_waivers)
+        if lapsed and hasattr(provider, "lapsed_waiver_fps"):
+            # The provider writes a tombstone for each, so the lapse holds on later runs.
+            provider.lapsed_waiver_fps = set(lapsed)
         rank = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
         waivers = prior.honored_waivers
 
@@ -360,7 +368,7 @@ def _post_skip(
                     "(head_sha=%s); proceeding without rollup: %s",
                     diff.head_sha, exc, exc_info=True,
                 )
-    skip_prior, kept = _apply_waivers(_load_prior_blockers(provider), kept, cfg.extra_findings)
+    skip_prior, kept = _apply_waivers(_load_prior_blockers(provider), kept, cfg.extra_findings, provider)
     outcome = cap_review_outcome(
         classify_review_outcome(
             [_AsFindingLike(f) for f in kept], [f.name for f in failed_agents], cfg.mode,
@@ -599,7 +607,7 @@ async def run_review(
             # A finding with no line number still keeps a blocker on its file.
             [(f.file, f.line or 0) for f in raw_findings if f.file],
         )
-    prior_blockers, kept = _apply_waivers(prior_blockers, kept, raw_findings)
+    prior_blockers, kept = _apply_waivers(prior_blockers, kept, raw_findings, provider)
     outcome = cap_review_outcome(
         classify_review_outcome(
             [_AsFindingLike(f) for f in kept],

@@ -453,6 +453,10 @@ class GitHubProvider:
     # falls back to `client`, matching pre-#734 behavior.
     elevated_client: RecordingClient | None = None
     _errors: list[str] = field(default_factory=list, init=False, repr=False)
+    # Fingerprints of `fixed` waivers that lapsed this run. The orchestrator decides the lapse
+    # from the raw and the merged findings, and sets this before `post_findings`, so the review
+    # body written there carries a tombstone for exactly those waivers.
+    lapsed_waiver_fps: set[str] = field(default_factory=set, init=False, repr=False)
     # Number of the fork spend issue once this run has found or created it (story 17-7).
     _spend_issue: int | None = field(default=None, init=False, repr=False)
     # Thread ids post_findings PATCHed (update/escalate) or successfully
@@ -1213,7 +1217,9 @@ class GitHubProvider:
             # A lapsed `fixed` waiver becomes a tombstone. Older review bodies still hold the
             # original, and the newest entry wins when the bodies are merged.
             return {
-                fp: _replace(w, command=REVOKED_COMMAND) if (w.is_fixed_claim and fp in posted) else w
+                fp: _replace(w, command=REVOKED_COMMAND)
+                if (w.is_fixed_claim and (fp in posted or fp in self.lapsed_waiver_fps))
+                else w
                 for fp, w in merge_waivers(reviews).items()
             }
         except Exception as exc:  # noqa: BLE001
