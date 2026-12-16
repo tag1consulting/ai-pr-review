@@ -8,7 +8,7 @@ roster, and a VcsProvider.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -38,8 +38,8 @@ from ai_pr_review.vcs._blockers import (
     drop_rereviewed,
     render_notice,
 )
-from ai_pr_review.vcs._finding_ids import fingerprint
-from ai_pr_review.vcs._waivers import render_waived_notice
+from ai_pr_review.vcs._finding_ids import fingerprint, split_fingerprint
+from ai_pr_review.vcs._waivers import Waiver, render_waived_notice
 from ai_pr_review.vcs.http import RetryExhaustedError
 from ai_pr_review.vcs.protocol import (
     DiffContext,
@@ -172,6 +172,30 @@ def _load_prior_blockers(provider: VcsProvider) -> PriorBlockers:
     return prior
 
 
+_WAIVER_LINE_DRIFT = 3
+
+
+def _matching_waiver(f: Finding, waivers: Mapping[str, Waiver]) -> Waiver | None:
+    """The waiver that covers *f*: the exact fingerprint, else the same source and file within
+    a few lines. The same drift rule lets a recorded verdict follow a finding that moves, so a
+    waiver is not lost when a push shifts the line or the model rewords the text.
+    """
+    exact = waivers.get(fingerprint(f))
+    if exact is not None:
+        return exact
+    best: tuple[int, Waiver] | None = None
+    for fp, waiver in waivers.items():
+        try:
+            source, path, line, _ = split_fingerprint(fp)
+            drift = abs(int(line) - int(f.line or 0))
+        except ValueError:
+            continue
+        close = source == f.source and path == f.file and bool(f.line) and drift <= _WAIVER_LINE_DRIFT
+        if close and (best is None or drift < best[0]):
+            best = (drift, waiver)
+    return best[1] if best else None
+
+
 def _apply_waivers(
     prior: PriorBlockers,
     kept: list[Finding],
@@ -190,6 +214,10 @@ def _apply_waivers(
         # `kept` has been through the roll-up and merge steps, so its fingerprints can differ from
         # the raw ones. A recurrence in either set lapses a `fixed` waiver.
         seen = {fingerprint(f) for f in (*raw_findings, *kept)}
+        for f in (*raw_findings, *kept):
+            near = _matching_waiver(f, prior.honored_waivers)
+            if near is not None:
+                seen.add(near.fingerprint)
         before = set(prior.honored_waivers)
         prior = prior.without_recurred_fixed(seen)
         lapsed = before - set(prior.honored_waivers)
@@ -200,7 +228,7 @@ def _apply_waivers(
         waivers = prior.honored_waivers
 
         def _covered(f: Finding) -> bool:
-            waiver = waivers.get(fingerprint(f))
+            waiver = _matching_waiver(f, waivers)
             # A waiver covers the severity it was recorded at. A worse finding needs a new decision.
             return waiver is not None and rank.get(f.severity, -1) >= rank.get(waiver.severity, -1)
 

@@ -2124,3 +2124,46 @@ def test_a_worse_finding_is_not_hidden_by_a_waiver_of_a_lower_severity(tmp_path:
     )
     assert len(result.findings) == 1
     assert result.outcome.event == "REQUEST_CHANGES" and result.outcome.may_approve is False
+
+
+def _waived_prior_for(finding: Finding, *, command: str = "false-positive", severity: str = "High") -> PriorBlockers:
+    from ai_pr_review.vcs._blockers import WaivedBlocker
+    from ai_pr_review.vcs._finding_ids import fingerprint
+    from ai_pr_review.vcs._waivers import Waiver
+
+    fp = fingerprint(finding)
+    waiver = Waiver(fingerprint=fp, actor="maint", command=command, severity=severity, finding_id=3)
+    blocker = PriorBlocker(severity=severity, finding_id=3, fingerprint=fp)
+    return PriorBlockers(waived=(WaivedBlocker(blocker=blocker, waiver=waiver),), honored_waivers={fp: waiver})
+
+
+def test_a_waiver_follows_a_finding_that_moves_a_few_lines(tmp_path: Path) -> None:
+    waived_at = _again(line=11)
+    moved = _again(line=13)  # same agent and file, two lines lower, reworded fingerprint
+    moved = moved.model_copy(update={"finding": "SQL injection (reworded)"})
+    result = _run_clean(
+        _FakeProvider(prior=_waived_prior_for(waived_at)), tmp_path, diff_text=_DB_DIFF,
+        cfg=OrchestrationConfig(is_incremental=False, extra_findings=(moved,)),
+    )
+    assert result.findings == []
+    assert result.outcome.event == "COMMENT" and result.outcome.may_approve is True
+
+
+def test_a_waiver_does_not_follow_a_finding_that_moves_far(tmp_path: Path) -> None:
+    waived_at = _again(line=11)
+    far = _again(line=40)
+    result = _run_clean(
+        _FakeProvider(prior=_waived_prior_for(waived_at)), tmp_path, diff_text=_DB_DIFF,
+        cfg=OrchestrationConfig(is_incremental=False, extra_findings=(far,)),
+    )
+    assert len(result.findings) == 1 and result.outcome.event == "REQUEST_CHANGES"
+
+
+def test_a_fixed_waiver_lapses_when_the_finding_comes_back_a_few_lines_off(tmp_path: Path) -> None:
+    waived_at = _again(line=11)
+    moved = _again(line=12)
+    result = _run_clean(
+        _FakeProvider(prior=_waived_prior_for(waived_at, command="fixed")), tmp_path, diff_text=_DB_DIFF,
+        cfg=OrchestrationConfig(is_incremental=False, extra_findings=(moved,)),
+    )
+    assert len(result.findings) == 1 and result.outcome.may_approve is False
