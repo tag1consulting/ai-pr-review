@@ -23,6 +23,7 @@ from ai_pr_review.agents.roster import AgentSpec
 from ai_pr_review.findings.extract import Extraction, extract_with_status, is_unreadable
 from ai_pr_review.findings.merge import merge_findings
 from ai_pr_review.findings.models import Finding
+from ai_pr_review.findings.scope import is_analyzer_source
 from ai_pr_review.findings.suppress import SuppressionRule, apply_suppressions
 from ai_pr_review.llm.client import EXIT_PROMPT_TOO_LONG
 from ai_pr_review.review.outcome import (
@@ -183,6 +184,10 @@ def _matching_waiver(f: Finding, waivers: Mapping[str, Waiver]) -> Waiver | None
     exact = waivers.get(fingerprint(f))
     if exact is not None:
         return exact
+    # An analyzer writes the same text for every instance of a rule, so the text does not say
+    # which instance a waiver was for. Analyzer findings match only on the exact fingerprint.
+    if is_analyzer_source(f.source):
+        return None
     text_hash = fingerprint(f).rsplit("|", 1)[-1]
     best: tuple[int, Waiver] | None = None
     for fp, waiver in waivers.items():

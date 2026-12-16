@@ -2186,3 +2186,13 @@ def test_a_fixed_waiver_lapses_when_the_finding_comes_back_a_few_lines_off(tmp_p
         cfg=OrchestrationConfig(is_incremental=False, extra_findings=(moved,)),
     )
     assert len(result.findings) == 1 and result.outcome.may_approve is False
+
+
+def test_a_waiver_never_follows_an_analyzer_finding_to_another_line() -> None:
+    """An analyzer repeats the same text for every instance of a rule, so only the exact finding counts."""
+    from ai_pr_review.orchestrate import _apply_waivers
+
+    waived_at = _again(line=11).model_copy(update={"source": "semgrep", "finding": "rule.id: tainted input"})
+    nearby = _again(line=13).model_copy(update={"source": "semgrep", "finding": "rule.id: tainted input"})
+    _, kept = _apply_waivers(_waived_prior_for(waived_at), [nearby], [nearby])
+    assert kept == [nearby]
