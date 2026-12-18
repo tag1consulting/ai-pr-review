@@ -7,9 +7,13 @@ name: E2E Release Gate
 # Bitbucket, runs the built review image against them, and verifies posting
 # deterministically (tests/e2e/verify.py) instead of via LLM transcription.
 #
-# Live legs only run for same-repo PRs whose HEAD branch matches
-# `release/*`. All other PRs get a same-named passing check with the legs
-# skipped, so this never blocks ordinary development.
+# Live legs run once per release. A release is one PR with head `main` and
+# base `stable`. On the `pull_request` event this workflow reports a passing
+# `e2e-gate` at once. The legs run when the PR sits in the merge queue on
+# `stable` (a `merge_group` event), and only for a same-repo PR into `stable`
+# (scripts/merge_queue_gate.py checks that through the API). All other PRs get
+# a same-named passing check with the legs skipped, so this never blocks
+# ordinary development.
 #
 # `pull_request` (not `pull_request_target`) is used deliberately: this job
 # builds and runs PR code with real secrets, and must never do that for a
@@ -21,18 +25,16 @@ name: E2E Release Gate
 
 on:
   pull_request:
-    # `synchronize` IS included: e2e-gate is a required check on main
+    # `synchronize` IS included: e2e-gate is a required check on `stable`
     # (see CLAUDE.md's release process). A required check that never
     # reports on a pushed SHA blocks merge forever ("Expected -- waiting for
-    # status"), for every PR in the repo, not just release ones. On a
-    # non-draft, same-repo release/* PR every event listed here (opened,
-    # synchronize, reopened, ready_for_review) runs the billed live legs on
-    # the PR's head SHA, so the required e2e-gate always reflects a live run
-    # of the SHA that would be merged. A newer push cancels the in-flight run
-    # (see `concurrency` below), so only the newest SHA finishes and bills.
-    # Any other PR, including a draft release/* PR, gets a cheap,
-    # immediately-completing pass.
+    # status"). Every pull_request event gets a cheap, immediately-completing
+    # pass. The billed live legs never run on this event.
     types: [opened, synchronize, reopened, ready_for_review]
+  # The paid live legs run here, once per release, when the release PR is
+  # queued on `stable`. The queue reports `e2e-gate` for the merge group commit.
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       mode:
@@ -60,20 +62,22 @@ on:
     - cron: '0 8 * * 1'
 
 concurrency:
-  # One group per branch, split by trigger family. Pull request runs share
-  # `e2e-pr-<branch>`: a newer push cancels the in-flight run, so only the
-  # newest SHA finishes and bills. github.head_ref is the PR's source branch
-  # (bare name, e.g. release/v2.16.0).
+  # One group per PR or ref, split by trigger family. Pull request runs share
+  # `e2e-pr-<number>`: a newer push cancels the in-flight run, so only the
+  # newest SHA finishes and bills. They key on the PR number, not the source
+  # branch name: a release PR always has head `main`, and a fork PR from its own
+  # `main` would otherwise share the group and cancel it.
   #
-  # workflow_dispatch and schedule runs use `e2e-manual-<ref>` instead, so a
-  # troubleshooting dispatch on a release branch can never cancel the
-  # in-flight pull request run that the required e2e-gate check depends on.
+  # Merge queue runs use `e2e-queue-<ref>` (a queue branch name is unique per
+  # entry). workflow_dispatch and schedule runs use `e2e-manual-<ref>` instead,
+  # so a troubleshooting dispatch can never cancel the in-flight run that the
+  # required e2e-gate check depends on.
   # The cost of that split is that a dispatch and a PR run can bill
   # concurrently on the same SHA, which is acceptable for an occasional
   # manual run. Two dispatches on the same ref still cancel each other.
   group: >-
-    e2e-${{ github.event_name == 'pull_request' && 'pr' || 'manual' }}-${{
-      github.head_ref || github.ref_name
+    e2e-${{ github.event_name == 'pull_request' && 'pr' || github.event_name == 'merge_group' && 'queue' || 'manual' }}-${{
+      github.event.pull_request.number || github.head_ref || github.ref_name
     }}
   cancel-in-progress: true
 
@@ -81,48 +85,58 @@ permissions:
   contents: read
 
 jobs:
-  eligibility:
-    name: Eligibility and offline checks
+  # Decides whether this run is a release run, and which platforms it runs. It runs no code
+  # from the commit under test: on a merge queue entry the only checkout is the trusted base
+  # commit. The offline checks below install and run the queued commit's code, which can write
+  # to $GITHUB_ENV or $GITHUB_PATH and so take over later steps of its own job. A decision made
+  # in that job could be forged. Every other job reads its outputs from here.
+  decide:
+    name: Decide eligibility
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # The merge queue step reads the queued PR (number, base, head repository).
+      pull-requests: read
     outputs:
       is_release: ${{ steps.check.outputs.is_release }}
       is_release_ref: ${{ steps.check.outputs.is_release_ref }}
       platforms_json: ${{ steps.check.outputs.platforms_json }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      # The check script comes from the base (`stable`) commit, not from the merge
+      # group commit that is being tested, so the content under test cannot
+      # change the rule that decides whether it runs with the secrets.
+      - name: Check out the trusted base commit for the queue check
+        if: github.event_name == 'merge_group'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: "3.15"
-          cache: pip
-          cache-dependency-path: pyproject.toml
+          ref: ${{ github.event.merge_group.base_sha }}
+          path: trusted-base
+          persist-credentials: false
 
-      - name: Install package and dev/context extras
-        run: pip install --quiet ".[dev,context]"
-
-      - name: Offline harness tests
-        run: |
-          ruff check tests/e2e/ tests/python/e2e_harness/
-          mypy --strict tests/e2e/
-          # python -m pytest (not bare `pytest`), matching lint.yml's convention:
-          # `-m` puts the repo root on sys.path, which `from tests.e2e.config
-          # import ...`-style imports in test_verify.py depend on. Bare `pytest`
-          # does not add it, and failed here on the first real CI run (a bug this
-          # comment exists to prevent reintroducing).
-          python -m pytest tests/python/e2e_harness -q
+      - name: Check the merge queue entry
+        id: queue
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE_REF: ${{ github.event.merge_group.base_ref }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        # Fails the job (and so the gate) on any error, and for an entry into
+        # stable that is not eligible, so a queue entry that cannot be trusted
+        # never runs the billed legs with the secrets and never passes the gate.
+        run: python3 trusted-base/scripts/merge_queue_gate.py eligibility >> "$GITHUB_OUTPUT"
 
       - name: Determine release eligibility and platform selection
         id: check
         env:
           EVENT_NAME: ${{ github.event_name }}
-          HEAD_REF: ${{ github.head_ref }}
-          # github.head_ref is only populated for pull_request events; a
-          # workflow_dispatch run has no PR context, so its "which branch is
+          # A workflow_dispatch run has no PR context, so its "which branch is
           # this" signal is ref_name (the branch selected when dispatching).
           REF_NAME: ${{ github.ref_name }}
-          IS_SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-          IS_DRAFT: ${{ github.event.pull_request.draft }}
+          QUEUE_ELIGIBLE: ${{ steps.queue.outputs.eligible }}
           # workflow_dispatch inputs are set by whoever triggers the manual
           # run (a repo maintainer via the Actions UI/API), not derived from
           # PR/issue content -- routed through env, not interpolated
@@ -131,9 +145,9 @@ jobs:
           DISPATCH_PLATFORMS: ${{ github.event.inputs.platforms }}
         run: |
           is_release_ref=false
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [[ "$REF_NAME" == release/* ]]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && { [[ "$REF_NAME" == release/* ]] || [ "$REF_NAME" = "stable" ]; }; then
             is_release_ref=true
-          elif [ "$IS_SAME_REPO" = "true" ] && [ "$IS_DRAFT" != "true" ] && [[ "$HEAD_REF" == release/* ]]; then
+          elif [ "$EVENT_NAME" = "merge_group" ] && [ "$QUEUE_ELIGIBLE" = "true" ]; then
             is_release_ref=true
           fi
           echo "is_release_ref=${is_release_ref}" >> "$GITHUB_OUTPUT"
@@ -163,11 +177,39 @@ jobs:
             echo "platforms_json=[]" >> "$GITHUB_OUTPUT"
           fi
 
+  eligibility:
+    name: Eligibility and offline checks
+    needs: decide
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install package and dev/context extras
+        run: pip install --quiet ".[dev,context]"
+
+      - name: Offline harness tests
+        run: |
+          ruff check tests/e2e/ tests/python/e2e_harness/
+          mypy --strict tests/e2e/
+          # python -m pytest (not bare `pytest`), matching lint.yml's convention:
+          # `-m` puts the repo root on sys.path, which `from tests.e2e.config
+          # import ...`-style imports in test_verify.py depend on. Bare `pytest`
+          # does not add it, and failed here on the first real CI run (a bug this
+          # comment exists to prevent reintroducing).
+          python -m pytest tests/python/e2e_harness -q
+
       - name: Validate platform selection (no network)
-        if: steps.check.outputs.is_release == 'true'
+        if: needs.decide.outputs.is_release == 'true'
         env:
-          PLATFORMS_JSON: ${{ steps.check.outputs.platforms_json }}
-          IS_RELEASE_REF: ${{ steps.check.outputs.is_release_ref }}
+          PLATFORMS_JSON: ${{ needs.decide.outputs.platforms_json }}
+          IS_RELEASE_REF: ${{ needs.decide.outputs.is_release_ref }}
         run: |
           # A workflow_dispatch targeting a release/* branch is held to the
           # same full-triple requirement as the automatic PR trigger, so a
@@ -205,7 +247,7 @@ jobs:
           fi
 
       - name: Validate run CLI contract (no network, no billed legs)
-        if: steps.check.outputs.is_release == 'true'
+        if: needs.decide.outputs.is_release == 'true'
         env:
           MAX_COST_USD: ${{ github.event.inputs.max_cost_usd || '6.00' }}
         run: |
@@ -330,8 +372,8 @@ jobs:
 
   build:
     name: Build review image
-    needs: eligibility
-    if: needs.eligibility.outputs.is_release == 'true'
+    needs: [decide, eligibility]
+    if: needs.decide.outputs.is_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -356,8 +398,8 @@ jobs:
 
   e2e:
     name: E2E (${{ matrix.platform }})
-    needs: [eligibility, build]
-    if: needs.eligibility.outputs.is_release == 'true'
+    needs: [decide, eligibility, build]
+    if: needs.decide.outputs.is_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # No environment/deployment-branch-policy gate here (removed, issue
@@ -370,14 +412,14 @@ jobs:
     # (confirmed live, runs 36458317771/36459484206 both hard-failed the
     # matrix on "not allowed to deploy to e2e-live"). The real safety
     # controls remain in place regardless: this job only runs for an eligible
-    # `release/*` PR (see the `eligibility` job) or an explicit
+    # merge queue entry (a same-repo PR into `stable`, decided by the `decide` job) or an explicit
     # `workflow_dispatch` (never automatically for any other PR or push, see
     # the `on:` trigger's own comment), and `max_cost_usd` caps spend per
     # run.
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(needs.eligibility.outputs.platforms_json) }}
+        platform: ${{ fromJSON(needs.decide.outputs.platforms_json) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -466,36 +508,40 @@ jobs:
           fi
 
   e2e-gate:
-    # Only pull_request runs report the exact context name `e2e-gate`, which
-    # is the check branch protection requires on main. workflow_dispatch and
-    # schedule runs report `e2e-gate (manual)` so a manual run can never
-    # produce a second, same-named check run on a PR's head SHA, and a green
-    # manual run can never stand in for the automatic PR run.
-    name: ${{ github.event_name == 'pull_request' && 'e2e-gate' || 'e2e-gate (manual)' }}
-    needs: [eligibility, build, e2e]
+    # Only pull_request and merge_group runs report the exact context name
+    # `e2e-gate`, which is the check the `stable` ruleset requires.
+    # workflow_dispatch and schedule runs report `e2e-gate (manual)` so a
+    # manual run can never produce a second, same-named check run on a PR's
+    # head SHA, and a green manual run can never stand in for the queue run.
+    name: ${{ contains(fromJSON('["pull_request","merge_group"]'), github.event_name) && 'e2e-gate' || 'e2e-gate (manual)' }}
+    needs: [decide, eligibility, build, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Evaluate gate
         run: |
-          # Checked BEFORE is_release: eligibility's own offline checks
-          # (ruff/mypy/pytest) run before it ever sets is_release. If
-          # eligibility fails on that step, is_release is never written and
-          # this output resolves to "" -- which used to take the same branch
-          # as "not a release/* PR" below and exit 0, reporting a broken
-          # harness as a passing gate. A skipped/cancelled eligibility run
-          # is not success either, so it fails here too.
+          # Both upstream jobs must succeed before is_release is read. `decide`
+          # writes is_release, and `eligibility` runs the offline checks
+          # (ruff/mypy/pytest). A failed decide leaves is_release empty, which
+          # used to take the same branch as "not a merge queue entry" below and
+          # exit 0, reporting a broken run as a passing gate. A failed offline
+          # check must fail the gate too. A skipped or cancelled job is not
+          # success either, so each fails here.
+          if [ "${{ needs.decide.result }}" != "success" ]; then
+            echo "Decide job did not succeed: ${{ needs.decide.result }}"
+            exit 1
+          fi
           if [ "${{ needs.eligibility.result }}" != "success" ]; then
             echo "Eligibility job did not succeed: ${{ needs.eligibility.result }}"
             exit 1
           fi
-          if [ "${{ needs.eligibility.outputs.is_release }}" != "true" ]; then
-            # Not a non-draft, same-repo release/* PR (or a manual/scheduled
-            # run that does not run the live legs): nothing to validate.
-            # Every non-draft release/* PR event, including a push, has
-            # is_release=true and takes the checks below instead.
-            echo "Not a non-draft release/* PR -- live e2e legs not required."
+          if [ "${{ needs.decide.outputs.is_release }}" != "true" ]; then
+            # A pull_request event, or a manual/scheduled run that does not
+            # run the live legs: nothing to validate. A merge queue entry for
+            # a same-repo PR into stable has is_release=true and takes the
+            # checks below instead.
+            echo "Not a merge queue entry for stable -- live e2e legs not required."
             exit 0
           fi
           if [ "${{ needs.build.result }}" != "success" ]; then

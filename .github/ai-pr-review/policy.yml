@@ -19,26 +19,23 @@ policies:
     agents: []
     analyzers: []
 
-  # Full review. Routed to automatically for release/* PRs below, and also
-  # what `/ai-pr-review review-full` runs on any PR.
+  # Full review. What `/ai-pr-review review-full` runs on any PR, and the tier
+  # that the `stable` route below requires before a release PR can merge.
   deep:
     extends: full
 
 routes:
-  # Release branches first, ahead of the content route below, so a release
-  # PR that happens to touch only docs/** (e.g. CHANGELOG-style updates)
-  # doesn't match the docs route instead and skip this entirely.
+  # Release PRs first, ahead of the content route below, so a release PR that
+  # happens to touch only docs/** does not match the docs route instead.
   #
-  # Release PRs get a full-mode review on every push. Work lands on a
-  # long-lived release/vX.Y.Z branch first (see CLAUDE.md's release process),
-  # so the release PR into main carries the whole code diff since the last
-  # release, and this is the one review that looks at all of it. Feature and
-  # issue PRs into release/* keep the default quick review. Because the
-  # policy is `deep`, an automatic push satisfies `require: deep` and the
-  # ai-pr-review/policy-gate check passes without a manual
-  # `/ai-pr-review review-full`.
-  - when: {head-branch: 'release/*'}
-    policy: deep
+  # A release is one PR with head `main` and base `stable` (see CLAUDE.md's
+  # release process), so its diff is everything since the last release. An
+  # automatic push gets the default quick review. `require: deep` blocks the
+  # merge until a full review has passed on the head commit: comment
+  # `/ai-pr-review review-full` once on the final commit. The
+  # ai-pr-review/policy-gate check shows `action_required` until then.
+  - when: {base-branch: 'stable'}
+    policy: quick
     require: deep
 
   # Doc-only PRs get the near-zero-cost tier.

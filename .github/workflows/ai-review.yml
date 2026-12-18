@@ -26,6 +26,11 @@ on:
     types: [created]
   pull_request_review_comment:
     types: [created]
+  # Merge queue on `stable`. The `review` job below does not run for this
+  # event, so it reports `skipped`, which counts as a pass for the required
+  # `review` check. The `queue-policy-gate` job posts the policy gate.
+  merge_group:
+    types: [checks_requested]
 
 permissions:
   contents: read
@@ -414,3 +419,34 @@ jobs:
       api-key: ${{ secrets.AI_REVIEW_API_KEY }}
       github-token: ${{ secrets.GH_TOKEN }}
       actions-token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Merge queue only. The required `ai-pr-review/policy-gate` check must have
+  # a result on the merge group commit, or the queue stalls. This job posts it,
+  # but only as `success` when the pull request head commit already has a
+  # successful gate from the GitHub Actions app (the deep review passed on that
+  # commit). Otherwise it posts `failure` and the queue rejects the entry.
+  queue-policy-gate:
+    name: Queue policy gate
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: read
+    steps:
+      # The script comes from the base (`stable`) commit, not from the merge
+      # group commit, so the content being released cannot change the rule.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.merge_group.base_sha }}
+          persist-credentials: false
+
+      - name: Post the policy gate on the merge group commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: python3 scripts/merge_queue_gate.py policy-gate
