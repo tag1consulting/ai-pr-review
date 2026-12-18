@@ -251,7 +251,9 @@ def _apply_waivers(
 
         return prior, [f for f in kept if not _covered(f)]
     except Exception as exc:  # noqa: BLE001 -- fail closed: keep every finding
-        logger.warning("waiver filtering failed, findings stay in the review: %s", exc)
+        logger.warning(
+            "waiver filtering failed, findings stay in the review: %s", exc, exc_info=True
+        )
         return prior, kept
 
 

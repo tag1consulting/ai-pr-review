@@ -417,7 +417,7 @@ def _plan_author_waiver(
         failed = len(provider._errors) != mark
         blockers = () if failed else provider._prior_blockers_from(reviews, threads)
     except Exception as exc:  # noqa: BLE001 -- fail closed
-        _log.warning("dismiss: could not read earlier findings for a waiver: %s", exc)
+        _log.warning("dismiss: could not read earlier findings for a waiver: %s", exc, exc_info=True)
         failed, blockers = True, ()
     if failed:
         return None, DismissResult(
