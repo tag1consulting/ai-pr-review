@@ -27,7 +27,7 @@ This module holds the provider-neutral parts:
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Final
 
@@ -140,7 +140,18 @@ class PriorBlockers:
 
         if not any(recurred(w) for w in self.honored_waivers.values()):
             return self
-        back = tuple(wb.blocker for wb in self.waived if recurred(wb.waiver))
+        return self._release(recurred)
+
+    def without_waivers(self) -> PriorBlockers:
+        """Drop every waiver, so each waived blocker blocks again.
+
+        Used when waiver matching fails. The failure path must not keep a waiver that the run
+        could not check, so the gate and the approval both fall back to the unwaived state.
+        """
+        return self._release(lambda w: True)
+
+    def _release(self, released: Callable[[Waiver], bool]) -> PriorBlockers:
+        back = tuple(wb.blocker for wb in self.waived if released(wb.waiver))
         return replace(
             self,
             blockers=tuple(sorted(
@@ -148,8 +159,8 @@ class PriorBlockers:
                 key=lambda b: (_RANK.get(b.severity, 9),
                                b.finding_id if b.finding_id is not None else 1 << 30, b.location),
             )),
-            waived=tuple(wb for wb in self.waived if not recurred(wb.waiver)),
-            honored_waivers={fp: w for fp, w in self.honored_waivers.items() if not recurred(w)},
+            waived=tuple(wb for wb in self.waived if not released(wb.waiver)),
+            honored_waivers={fp: w for fp, w in self.honored_waivers.items() if not released(w)},
         )
 
     def labels(self) -> tuple[str, ...] | None:

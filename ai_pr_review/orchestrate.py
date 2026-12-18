@@ -252,9 +252,12 @@ def _apply_waivers(
         return prior, [f for f in kept if not _covered(f)]
     except Exception as exc:  # noqa: BLE001 -- fail closed: keep every finding
         logger.warning(
-            "waiver filtering failed, findings stay in the review: %s", exc, exc_info=True
+            "waiver filtering failed, every waiver is dropped and the findings stay: %s",
+            exc,
+            exc_info=True,
         )
-        return prior, kept
+        # Fail closed: a waiver the run could not check must not keep the gate green.
+        return prior.without_waivers(), kept
 
 
 TokenRenderer = Callable[

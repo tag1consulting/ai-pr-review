@@ -2196,3 +2196,18 @@ def test_a_waiver_never_follows_an_analyzer_finding_to_another_line() -> None:
     nearby = _again(line=13).model_copy(update={"source": "semgrep", "finding": "rule.id: tainted input"})
     _, kept = _apply_waivers(_waived_prior_for(waived_at), [nearby], [nearby])
     assert kept == [nearby]
+
+
+def test_a_failed_waiver_match_drops_every_waiver_and_restores_the_blockers(monkeypatch) -> None:
+    """If matching raises, no waiver the run could not check may keep the gate green."""
+    import ai_pr_review.orchestrate as orch
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("matching failed")
+
+    monkeypatch.setattr(orch, "_matching_waiver", boom)
+    waived_at = _again(line=11)
+    prior, kept = orch._apply_waivers(_waived_prior_for(waived_at), [waived_at], [waived_at])
+    assert kept == [waived_at]
+    assert prior.honored_waivers == {} and prior.waived == () and prior.waiver_labels() == ()
+    assert len(prior.blockers) == 1 and prior.blocks_approval
