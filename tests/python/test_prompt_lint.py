@@ -67,7 +67,7 @@ _POSITIVE_NONE_INSTRUCTION = re.compile(r"output exactly", re.IGNORECASE)
 # while _governance.md (appended to the same composed prompt) says severity
 # reflects harm and review/outcome.py turns any High into REQUEST_CHANGES --
 # a confidently-identified but harmless finding could reach High and block
-# a merge purely because it was confident. CONTEXT.md now defines Severity
+# a merge purely because it was confident. GLOSSARY.md now defines Severity
 # and Confidence as independent axes (Severity: the blocking contract,
 # harm-based; Confidence: an existence floor only, findings/merge.py's
 # threshold). This catches the pattern reappearing in any finding-agent
