@@ -23,17 +23,17 @@
 # hadolint ignore=DL3029
 FROM koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149 AS shellcheck
 # hadolint ignore=DL3029
-FROM trufflesecurity/trufflehog:3.100.1@sha256:9c7a8325d43a4af2960d3f21d61a08981d8a1bf0542e007efa2e47097e386452 AS trufflehog
+FROM trufflesecurity/trufflehog:3.100.2@sha256:95a65156437eb1a8c5504806f2cea2052a2d0ca08d105a44eae22017fe979332 AS trufflehog
 # hadolint ignore=DL3029
 FROM golangci/golangci-lint:v2.16.0@sha256:8e228091f8898f4c47250baee41ec2a45efe3a4e8d34872a3d041b05ce86ff93 AS golangci-lint
 # hadolint ignore=DL3029
-FROM hadolint/hadolint:v2.16.1@sha256:e34c5043282e5d76212d5aff8e0cf002fb9348d6ccf19bd487b4a4675a16ff6d AS hadolint
+FROM hadolint/hadolint:v2.17.0@sha256:fcfb13bca1f605f3eb57d6afe57feb3451d1d4cbdfee1d3bdeeb3e7275b0f569 AS hadolint
 # hadolint ignore=DL3029
 FROM ghcr.io/stackrox/kube-linter:v0.8.3@sha256:f2bfce7879206d32f69ab6572c376f916643f54ca291ac38cf7d01ef591ff3f9 AS kube-linter
 # hadolint ignore=DL3029
 FROM ghcr.io/terraform-linters/tflint:v0.66.0@sha256:65b9944a9274c4989492c1d79998c2801664bf8a55fddb4bd3a9e6d73a006ddc AS tflint
 # hadolint ignore=DL3029
-FROM ghcr.io/astral-sh/ruff:0.17.7@sha256:4f73d03f5f22c169f1f2231c6e57f2122e2cd3d7079d2dcd373dd56ee8601e99 AS ruff
+FROM ghcr.io/astral-sh/ruff:0.17.8@sha256:49a800f3cfca89f992186078528dc5b8d331c25256b215b598dabcaa982f98fb AS ruff
 
 # ==============================================================================
 # Builder stage — pip packages, composer packages, gh CLI, semgrep rulesets
@@ -53,6 +53,9 @@ ARG GH_SHA256_ARM64=ccbed39c472d3dc1c501d1e164a9cffd934c5f6fce1012811a1a59d24cb7
 
 ARG SEMGREP_VERSION=1.161.0
 ARG CHECKOV_VERSION=3.3.30
+# Exact pin: 2.x downloads parsers on first use, so the version decides which
+# parser files the build fetches (see scripts/bake_tree_sitter_parsers.py).
+ARG TREE_SITTER_LANGUAGE_PACK_VERSION=2.2.0
 
 ARG PHPCS_VERSION=4.0.4
 ARG DRUPAL_CODER_VERSION=9.0.0
@@ -90,6 +93,7 @@ RUN apt-get update -qq && \
       python3-pip \
       ripgrep \
       unzip \
+      zstd \
     && rm -rf /var/lib/apt/lists/*
 
 # gh CLI — no official Docker image; curl install retained
@@ -119,7 +123,19 @@ COPY pyproject.toml /opt/ai-pr-review/pyproject.toml
 RUN pip3 install --no-cache-dir --break-system-packages --ignore-installed \
       "semgrep==${SEMGREP_VERSION}" \
       "checkov==${CHECKOV_VERSION}" \
+      "tree-sitter-language-pack==${TREE_SITTER_LANGUAGE_PACK_VERSION}" \
       "/opt/ai-pr-review[context]"
+
+# tree-sitter-language-pack 2.x ships no parsers and downloads each one from
+# GitHub releases on first use. Fetch every parser the engine uses now, compare
+# each with the SHA-256 values committed in config/tree-sitter-parsers.lock.json
+# (one set per platform), and fail the build on any gap or difference. The final stage
+# loads them from /opt/tree-sitter-parsers and never downloads at review time.
+COPY scripts/bake_tree_sitter_parsers.py /opt/bake/scripts/bake_tree_sitter_parsers.py
+COPY config/tree-sitter-parsers.lock.json /opt/bake/config/tree-sitter-parsers.lock.json
+RUN PYTHONPATH=/opt/ai-pr-review python3 /opt/bake/scripts/bake_tree_sitter_parsers.py /opt/tree-sitter-parsers && \
+    chmod -R a-w /opt/tree-sitter-parsers && \
+    rm -rf /opt/bake
 
 # NOTE: semgrep registry rulesets are NOT baked into the image. The
 # Semgrep-maintained rules (e.g. p/ci, p/security-audit) are licensed under the
@@ -211,6 +227,9 @@ RUN rm -f /usr/local/bin/composer
 
 # Copy the composer vendor tree and recreate the phpcs/phpstan bin symlinks.
 COPY --from=builder /opt/composer /opt/composer
+
+# Parsers baked in the builder stage (see the bake step above).
+COPY --from=builder /opt/tree-sitter-parsers /opt/tree-sitter-parsers
 RUN ln -s /opt/composer/vendor/bin/phpcs   /usr/local/bin/phpcs && \
     ln -s /opt/composer/vendor/bin/phpstan /usr/local/bin/phpstan
 
@@ -250,5 +269,14 @@ ENV AI_PR_REVIEW_SCRIPT_DIR=/opt/ai-pr-review
 # or yaml.py would run instead of the installed code, with the review's secrets in
 # the environment. The checkout is data, never code.
 ENV PYTHONSAFEPATH=1
+
+# Load tree-sitter parsers from the image and never download one at review time.
+# The job holds the provider API keys and the VCS token. The pack does not check
+# a file again when it loads it from LIBS_DIR, so the build step checks each one.
+# A parser that is missing from LIBS_DIR makes the pack try the manifest URL
+# below, which does not exist, so the load fails at once and the engine skips
+# that language (fail-soft) instead of fetching code.
+ENV TREE_SITTER_LANGUAGE_PACK_LIBS_DIR=/opt/tree-sitter-parsers
+ENV TREE_SITTER_LANGUAGE_PACK_MANIFEST_URL=file:///nonexistent/tree-sitter-language-pack-manifest.json
 
 ENTRYPOINT ["python3", "-m", "ai_pr_review", "review"]
