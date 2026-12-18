@@ -60,6 +60,29 @@ def test_model_pricing_match() -> None:
     assert rates.input_rate == 3000000
 
 
+def test_shipped_pricing_prices_gpt_6_3_astra() -> None:
+    """gpt-6.3-astra needs its own row: no other row matches it, so it would price at zero."""
+    import json
+    from pathlib import Path
+
+    data = json.loads((Path(__file__).parents[2] / "config" / "model-pricing.json").read_text())
+    for model_id in (
+        "gpt-6.3-astra", "gpt-6.3-astra-2026-12-01", "openai/gpt-6.3-astra",
+        "openai.gpt-6.3-astra", "openai:gpt-6.3-astra", "us.openai.gpt-6.3-astra-2026-12-01",
+    ):
+        rates = model_pricing(model_id, data)
+        assert rates.display_name == "GPT-6.3 Astra", model_id
+        assert rates.input_rate == 8000000
+        assert rates.output_rate == 40000000
+        assert rates.cache_read_rate == 400000
+    # A sibling variant is a different model with its own price. It must stay unpriced, so
+    # `unpriced_models()` reports it, and a glued prefix is not this model either.
+    for other in ("gpt-6.3-astra-pro", "gpt-6.3-astra-mini", "openai/gpt-6.3-astra-nano", "chatgpt-6.3-astra"):
+        assert model_pricing(other, data).input_rate == 0, other
+    # The older Astra row keeps its own rates.
+    assert model_pricing("gpt-6-astra", data).input_rate == 10000000
+
+
 def test_model_pricing_unknown_returns_zeros() -> None:
     rates = model_pricing("unknown-model-xyz", _SAMPLE_PRICING)
     assert rates.input_rate == 0
