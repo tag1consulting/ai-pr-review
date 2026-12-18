@@ -1,0 +1,61 @@
+{
+  "pack_version": "2.2.0",
+  "platforms": {
+    "linux-x86_64": {
+      "bundle_url": "https://github.com/xberg-io/tree-sitter-language-pack/releases/download/v2.2.0/parsers-linux-x86_64.tar.zst",
+      "bundle_sha256": "655b8e7859bb0d76348f59e7649b6cb60ec3f59be557d9bde401ce212797b0f8",
+      "files": {
+        "libtree_sitter_bash.so": "24efda7263cf45af6ff48eb7af0bb48e9bbeb86210f77e16859445ed0530382c",
+        "libtree_sitter_c.so": "53f5a717304882ca6ea8c631b2e6d7377a4edbaec5004efaff622a715e8efa2d",
+        "libtree_sitter_c_sharp.so": "fe4a7916cd444bfa54e47c9cd4d56ed765e9417ca743e37ec3b4d94a4b63eb12",
+        "libtree_sitter_cpp.so": "377ee40cfec149909586c67c7fbea75b5e11b21e1023b445f4adb0fe143843db",
+        "libtree_sitter_dockerfile.so": "afd1bf4e55457cbff368959a175617d763d723be12b32d6ed88cb7f43d657ace",
+        "libtree_sitter_go.so": "a2ef2a771d3c4ac80ca302d6ab86a08e7dca80882c9bd7513867977fee655402",
+        "libtree_sitter_java_orchard.so": "b82f864b60f1d0acbb92256d24349bbd6ddbcb287017cef1945a27d29eb20365",
+        "libtree_sitter_javascript_orchard.so": "f84a9be398f93b38f779579cd71b33edaa6df4f7dd415f929f9b156e26582fbe",
+        "libtree_sitter_kotlin.so": "edea20fa02a29c9714d9258296544cce6e0ba68611f4186c25358dc35ceade82",
+        "libtree_sitter_lua.so": "9def0b51406b91af72c5f5c865d36d2bb1eb5566bfba3751b63cf4be0d81040f",
+        "libtree_sitter_perl.so": "4e6f96df5af6392129c8ee3db775a17ddb015886655538f221d37a6bda0d7b63",
+        "libtree_sitter_php.so": "05490c40f18e6b366198dbb1b63155b827a649e13c5fdd4cbef1ecb34e41ec7d",
+        "libtree_sitter_python_orchard.so": "73d86ce7b58ad9efcc6e2c95a35f54698f51f1dfcab2e8670c093affb7bf2206",
+        "libtree_sitter_ruby.so": "c9ef0e69f292ece2d20d10c97cd677d3c835ae7711f0dcbe5089379addf09803",
+        "libtree_sitter_rust_orchard.so": "b0049f385f8bbe30fc8524ecbb699f143edee76f7ff345cb095586e8caea8ad7",
+        "libtree_sitter_scala.so": "18474b2184ab3a118612a1e3f9a0bb97636b30f1a0b20cd1baeb4672b7be9f86",
+        "libtree_sitter_sql.so": "36b020b0a080a7254357207790e6062989a536e226d9310d5940ec41a1a734da",
+        "libtree_sitter_swift.so": "ddf8346adf517497f8612e6b667e5f8baeee7cb65e3b64cca7cd10f11a3a2482",
+        "libtree_sitter_terraform.so": "d624ecd7739d2301dac58b97ecdafcdeaab999d0510b72c340f4d51349bd8882",
+        "libtree_sitter_tsx.so": "9a30cced320347e037bd3436d29c3afd99665d271f263e4b50057c6baf9b3463",
+        "libtree_sitter_typescript.so": "e14f485dcb2c126d245b478d7e98f00a64eacbd0cb58800b0dd077af681acf47",
+        "libtree_sitter_yaml.so": "74a345596ab504d84491108e5e5614cabe7d489243eeb4e994c1020600eaca8b"
+      }
+    },
+    "linux-aarch64": {
+      "bundle_url": "https://github.com/xberg-io/tree-sitter-language-pack/releases/download/v2.2.0/parsers-linux-aarch64.tar.zst",
+      "bundle_sha256": "62cf6352d1fa1a6775a246318d57811f2c35e6de021c2a6a7b09c3e7c5cde6e5",
+      "files": {
+        "libtree_sitter_bash.so": "accc96731bf1a2ad598ba772ebf55361d2d0525b8df0fc18eaf8ad3ee7a883f7",
+        "libtree_sitter_c.so": "39e35894af0ed4edbec75e535b223088ea89e92917628cd084bdf16302b03e9d",
+        "libtree_sitter_c_sharp.so": "e961932e0fd3fffe379c76df8e4c720a9d15c24dbfeaca831109d9b28db61511",
+        "libtree_sitter_cpp.so": "dc564b41c7880e3956716e7f3ec9d97ab95a4c85f001772fae246011b7ebc112",
+        "libtree_sitter_dockerfile.so": "e2736eeda9a61d1b331519f37b39be819c0d60a745eed62367aaf14b4897a772",
+        "libtree_sitter_go.so": "6adb54c3d1a97b9d2494f6a070dd02c9526752d5f454eae9dc6bfaa55b28ac53",
+        "libtree_sitter_java_orchard.so": "e1e6e0071319b2c50b0ea4119026696992443a13160e64c896f40be88e36e20d",
+        "libtree_sitter_javascript_orchard.so": "99a387f36e6676d25ca78eecb517efebb8ebda0540ead943b1d1e95e1d5df03b",
+        "libtree_sitter_kotlin.so": "f58545fc7ba3ec5ed7e9adc7fe23be2ab94e2e4c179379f9ee5dc06df5c69d32",
+        "libtree_sitter_lua.so": "20174cebb77269b7a2e4be929ab92409446114321198ac4606293b2d3cde544f",
+        "libtree_sitter_perl.so": "c338b5499a5dad0475a5e2c972527f2f0fb30c5c51740f4a8af776db9d464686",
+        "libtree_sitter_php.so": "8c777b4116512160ecaae106b277a2986a22a68da5b79e67dd25eb9fbaf815e5",
+        "libtree_sitter_python_orchard.so": "abcd9f753e1c3bfba69b272cd3fd94f7ab56dc02bc1baf7163f437eb5747ebb0",
+        "libtree_sitter_ruby.so": "11b7c59b9ef5fc6586f148a057cd8c87a4a789983fa6676514572c315e5dddd0",
+        "libtree_sitter_rust_orchard.so": "3e0889c92963e1bdaa9ff846f521cd90aee8bc61ee6ecd6fc9f375d043248da8",
+        "libtree_sitter_scala.so": "8faa09c1b00495068c316ade1a4ff8c94758bfd58c8942260d5410ae6f4ce259",
+        "libtree_sitter_sql.so": "7249732c6d0ad8a60a6f46362aca99c62a1b4dd0740cf16833a73a791d05e149",
+        "libtree_sitter_swift.so": "889889f2a55734be760d134c263fccd22a4d4d02b8ca3e3732632817a5e30630",
+        "libtree_sitter_terraform.so": "6770b09a1eff838a5efa84ee075546450e27470a71cc9749b0b72176ada169bf",
+        "libtree_sitter_tsx.so": "806df33564c91283dcf5e23f221de1dcd657b149d5169e704f916b63e30ffe6e",
+        "libtree_sitter_typescript.so": "21cbdb38125353805a01cce72e8e5dfbff06934c20eb6a9d9208fb08047a51c7",
+        "libtree_sitter_yaml.so": "ac6e10739e4eb63cf68b184023b555446e9e5c67791895777556b4b8f212db9d"
+      }
+    }
+  }
+}
