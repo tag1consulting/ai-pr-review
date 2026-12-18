@@ -20,7 +20,7 @@ import httpx
 
 from ai_pr_review.findings.models import Finding
 from ai_pr_review.review.fork_gate import ForkGateFacts
-from ai_pr_review.vcs._blockers import PriorBlocker, PriorBlockers, StaleScope
+from ai_pr_review.vcs._blockers import PriorBlocker, PriorBlockers, StaleScope, WaivedBlocker
 from ai_pr_review.vcs._body import (
     GITHUB_MAX_BODY_SIZE,
     SLASH_COMMANDS_DOC_URL,
@@ -34,7 +34,7 @@ from ai_pr_review.vcs._inline import (
     partition_findings,
     split_body_findings,
 )
-from ai_pr_review.vcs._permission import fetch_permission, has_write_permission
+from ai_pr_review.vcs._permission import fetch_permission, fetch_role, has_write_permission
 from ai_pr_review.vcs._stale import graphql_bot_login, is_owned_by_us
 from ai_pr_review.vcs._thread import (
     count_unresolved_owned_threads,
@@ -46,6 +46,7 @@ from ai_pr_review.vcs._thread import (
     first_comment_body as _first_comment_body,
 )
 from ai_pr_review.vcs._upsert import advance_sha_marker, upsert_comment
+from ai_pr_review.vcs._waivers import Waiver, build_waivers_marker
 from ai_pr_review.vcs.http import RecordingClient, RetryPolicy, TapeRecorder
 from ai_pr_review.vcs.marker import (
     ID_MAP_MARKER_PREFIX,
@@ -355,6 +356,16 @@ class GitHubConfig:
     # auto-approve review, replies, reactions) is attributed to the bot
     # identity that owns `token` instead of whichever identity owns the PAT.
     elevated_token: str | None = None
+    # `AI_AUTHOR_VERDICT_ROLE`: `none`, `maintain` or `admin`. With a role set, the PR author may
+    # waive findings on their own PR (see `vcs/_waivers.py`). The default honors no waiver.
+    author_verdict_role: str = "none"
+
+
+# GitHub's `GET /pulls/{n}/commits` returns at most this many commits.
+_PR_COMMITS_API_CAP = 250
+
+# A waivers marker larger than this is dropped (the waivers then lapse, which is safe).
+_MAX_WAIVERS_MARKER_BYTES = 24_000
 
 
 def _build_http_client(
@@ -413,6 +424,10 @@ class _PriorReviewState:
     all_threads: list[PriorThread]
     threads_fetch_complete: bool
     known_fingerprints: frozenset[str]
+    # Every author waiver on record, honored or not. The review body carries them forward, so a
+    # waiver that lost its role or author match comes back when the condition returns. With the
+    # setting off nothing is carried, so a rebuilt body drops the waivers for good.
+    waivers: dict[str, Waiver] = field(default_factory=dict)
 
 
 @dataclass
@@ -441,6 +456,10 @@ class GitHubProvider:
     # falls back to `client`, matching pre-#734 behavior.
     elevated_client: RecordingClient | None = None
     _errors: list[str] = field(default_factory=list, init=False, repr=False)
+    # Fingerprints of `fixed` waivers that lapsed this run. The orchestrator decides the lapse
+    # from the raw and the merged findings, and sets this before `post_findings`, so the review
+    # body written there carries a tombstone for exactly those waivers.
+    lapsed_waiver_fps: set[str] = field(default_factory=set, init=False, repr=False)
     # Number of the fork spend issue once this run has found or created it (story 17-7).
     _spend_issue: int | None = field(default=None, init=False, repr=False)
     # Thread ids post_findings PATCHed (update/escalate) or successfully
@@ -1176,7 +1195,39 @@ class GitHubProvider:
             all_threads=all_threads,
             threads_fetch_complete=threads_fetch_complete,
             known_fingerprints=prior_known_fps,
+            waivers=self._carried_waivers(reviews, findings) if canonical is not None else {},
         )
+
+    def _carried_waivers(
+        self, reviews: Sequence[Mapping[str, Any]], findings: Sequence[Finding]
+    ) -> dict[str, Waiver]:
+        """Waivers to write into the rebuilt review body. Fail-soft: none on any error.
+
+        A `fixed` waiver whose finding is posted again this run is dropped here, so the lapse
+        lasts. Without this, the next incremental run would honor the old waiver again.
+        """
+        from ai_pr_review.vcs._finding_ids import fingerprint
+        from ai_pr_review.vcs._waivers import merge_waivers
+
+        if self.config.author_verdict_role == "none":
+            return {}
+        try:
+            posted = {fingerprint(f) for f in findings}
+            from dataclasses import replace as _replace
+
+            from ai_pr_review.vcs._waivers import REVOKED_COMMAND
+
+            # A lapsed `fixed` waiver becomes a tombstone. Older review bodies still hold the
+            # original, and the newest entry wins when the bodies are merged.
+            return {
+                fp: _replace(w, command=REVOKED_COMMAND)
+                if (w.is_fixed_claim and (fp in posted or fp in self.lapsed_waiver_fps))
+                else w
+                for fp, w in merge_waivers(reviews).items()
+            }
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("github: could not read earlier waivers, none are carried: %s", exc)
+            return {}
 
     def _apply_classification_side_effects(
         self,
@@ -1803,6 +1854,7 @@ class GitHubProvider:
             verdicts=updated_verdicts,
             judge_map=judge_map,
             headline_map=headline_map,
+            waivers=prior_state.waivers,
         )
 
         if action == "put" and canonical is not None:
@@ -2097,6 +2149,7 @@ class GitHubProvider:
         verdicts: dict[str, str],
         judge_map: dict[str, dict[str, object]] | None = None,
         headline_map: dict[str, tuple[str, bool]] | None = None,
+        waivers: Mapping[str, Waiver] | None = None,
     ) -> str:
         """Truncate `body` to GitHub's limit, then append the inline-ownership
         marker plus (space permitting) the id-map, judge-map, and verdicts
@@ -2166,10 +2219,30 @@ class GitHubProvider:
         headline_map_reserve = (
             len(headline_map_marker.encode("utf-8")) + 1 if headline_map_marker else 0
         )
+        # Author waivers (`vcs/_waivers.py`). Dropping the marker only makes the waivers lapse,
+        # so it is the first to go when space is tight.
+        waivers_marker = ""
+        if waivers:
+            try:
+                waivers_marker = build_waivers_marker(waivers)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("github: failed to build waivers marker: %s", exc)
+        waivers_reserve = len(waivers_marker.encode("utf-8")) + 1 if waivers_marker else 0
         reserve = (
             inline_reserve + id_map_reserve + judge_map_reserve + verdicts_reserve
-            + headline_map_reserve
+            + headline_map_reserve + waivers_reserve
         )
+        if waivers_marker and (
+            waivers_reserve > _MAX_WAIVERS_MARKER_BYTES
+            or reserve > GITHUB_MAX_BODY_SIZE - _MIN_BODY_BYTES
+        ):
+            _log.warning(
+                "github: waivers marker (%d bytes) does not fit in the review body; "
+                "dropping it, so the author waivers lapse this cycle", waivers_reserve,
+            )
+            waivers_marker = ""
+            reserve -= waivers_reserve
+            waivers_reserve = 0
 
         # Display-only (#1049): the first marker to go when space is tight.
         # Without it a dismissal falls back to a plain count decrement.
@@ -2194,6 +2267,7 @@ class GitHubProvider:
             judge_map_reserve = 0
             reserve = (
                 inline_reserve + id_map_reserve + verdicts_reserve + headline_map_reserve
+                + waivers_reserve
             )
 
         if id_map_marker and reserve > GITHUB_MAX_BODY_SIZE - _MIN_BODY_BYTES:
@@ -2205,7 +2279,7 @@ class GitHubProvider:
             )
             id_map_marker = ""
             id_map_reserve = 0
-            reserve = inline_reserve + verdicts_reserve + headline_map_reserve
+            reserve = inline_reserve + verdicts_reserve + headline_map_reserve + waivers_reserve
 
         if verdicts_marker and reserve > GITHUB_MAX_BODY_SIZE - _MIN_BODY_BYTES:
             _log.warning(
@@ -2231,6 +2305,8 @@ class GitHubProvider:
             body += "\n" + headline_map_marker
         if verdicts_marker:
             body += "\n" + verdicts_marker
+        if waivers_marker:
+            body += "\n" + waivers_marker
         return body
 
     def _try_put_canonical(
@@ -2506,7 +2582,11 @@ class GitHubProvider:
         try:
             reviews = self.list_bot_reviews()
             thread_nodes = self.fetch_review_threads()
-            blockers = self._prior_blockers_from(reviews, thread_nodes)
+            honored = self._honored_waivers(reviews)
+            waived: list[WaivedBlocker] = []
+            blockers = self._prior_blockers_from(
+                reviews, thread_nodes, waivers=honored, waived_out=waived
+            )
         except Exception as exc:  # noqa: BLE001 -- fail closed on any error
             _log.warning(
                 "github: could not read earlier findings, so APPROVE is blocked "
@@ -2519,12 +2599,65 @@ class GitHubProvider:
                 "this run: %s", "; ".join(self._errors[errors_before:]),
             )
             return PriorBlockers.unknown()
-        return PriorBlockers(blockers=blockers, hint=_PRIOR_BLOCKER_HINT)
+        # Only a waiver that still covers an earlier blocker counts. A waiver for a finding that
+        # another user cleared with a verdict, or that is gone, must not hold back an approval.
+        covering = {wb.waiver.fingerprint: wb.waiver for wb in waived}
+        return PriorBlockers(
+            blockers=blockers, hint=_PRIOR_BLOCKER_HINT,
+            waived=tuple(waived), honored_waivers=covering,
+        )
+
+    def _honored_waivers(self, reviews: Sequence[Mapping[str, Any]]) -> dict[str, Waiver]:
+        """The author waivers that count this run (`AI_AUTHOR_VERDICT_ROLE`).
+
+        A waiver counts only while the setting is on, its actor is the current PR author, and the
+        actor's current role meets the setting. Each condition is read fresh, one role lookup per
+        distinct actor. Any failure drops the waiver, so the finding blocks again.
+        """
+        from ai_pr_review.vcs._permission import author_verdict_role_allows
+        from ai_pr_review.vcs._waivers import merge_waivers
+
+        setting = self.config.author_verdict_role
+        if setting == "none":
+            return {}
+        waivers = {fp: w for fp, w in merge_waivers(reviews).items() if not w.is_revoked}
+        if not waivers:
+            return {}
+        author = self.get_pr_author()
+        if not author:
+            _log.warning(
+                "github: could not read the PR author, so %d author waiver(s) do not count",
+                len(waivers),
+            )
+            return {}
+        allowed: dict[str, bool] = {}
+        for waiver in waivers.values():
+            actor = waiver.actor.lower()
+            if actor in allowed:
+                continue
+            if actor != author.lower():
+                _log.warning(
+                    "github: the waiver by %s does not count, they are not the PR author", waiver.actor
+                )
+                allowed[actor] = False
+                continue
+            permission, role_name = self.get_collaborator_role(waiver.actor)
+            allowed[actor] = author_verdict_role_allows(setting, permission, role_name)
+            if not allowed[actor]:
+                _log.warning(
+                    "github: the waiver by %s does not count, their role %r does not meet "
+                    "author-verdict-role=%s (an unreadable role also lands here)",
+                    waiver.actor, role_name or permission or "unknown", setting,
+                )
+        return {fp: w for fp, w in waivers.items() if allowed[w.actor.lower()]}
 
     def _prior_blockers_from(
         self,
         reviews: Sequence[Mapping[str, Any]],
         thread_nodes: Sequence[Mapping[str, Any]],
+        *,
+        waivers: Mapping[str, Waiver] | None = None,
+        waived_out: list[WaivedBlocker] | None = None,
     ) -> tuple[PriorBlocker, ...]:
         """Pure part of `prior_blocking_findings`: join review bodies and
         threads that the caller already fetched (all bot-authored)."""
@@ -2554,6 +2687,8 @@ class GitHubProvider:
             thread_items=thread_items,
             verdicts=merge_verdicts(reviews),
             id_map=_parse_existing_ids(bodies),
+            waivers=waivers,
+            waived_out=waived_out,
         )
 
     def fetch_review_threads(self) -> list[dict[str, Any]]:
@@ -2934,6 +3069,100 @@ class GitHubProvider:
         this repository. Fails closed (see ``vcs/_permission.py``)."""
         return has_write_permission(self.client, self.config.owner, self.config.repo, login)
 
+    def get_collaborator_role(self, login: str) -> tuple[str, str]:
+        """The ``(permission, role_name)`` pair that the collaborator permission API gives for
+        *login*. ``("", "")`` when it cannot be read (see ``vcs/_permission.py``)."""
+        return fetch_role(self.client, self.config.owner, self.config.repo, login)
+
+    def verify_fix_commit(
+        self, sha: str, *, path: str, reported_commit: str | None
+    ) -> tuple[str, str]:
+        """Check a claimed fix commit against this pull request.
+
+        Returns ``(full_sha, "")`` when *sha* (a 7 to 40 character prefix) names one commit of
+        this pull request, that commit comes after *reported_commit* (the commit the bot last
+        reviewed the finding on), and it changes *path*. Otherwise ``("", reason)``. It checks that
+        a later commit touched the finding's file. It cannot show that the finding is gone, which
+        the next review decides. Any read failure is a refusal.
+        """
+        c = self.config
+        wanted = (sha or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{7,40}", wanted):
+            return "", "needs the commit SHA of the fix, for example `/ai-pr-review fixed F3 <sha>`"
+        shas: list[str] = []
+        try:
+            for page in range(1, 11):
+                resp = self.client.request(
+                    "GET", f"{self._pull_request_url()}/commits", params={"per_page": 100, "page": page}
+                )
+                if resp.status_code >= 400:
+                    _log.warning("github: verify_fix_commit: commits list gave HTTP %s", resp.status_code)
+                    return "", "could not read the commits of this pull request"
+                batch = resp.json()
+                if not isinstance(batch, list):
+                    _log.warning("github: verify_fix_commit: commits list was not a list")
+                    return "", "could not read the commits of this pull request"
+                shas.extend(str(x.get("sha", "")).lower() for x in batch if isinstance(x, dict))
+                if len(batch) < 100:
+                    break
+        except (httpx.HTTPError, ValueError) as exc:
+            _log.warning("github: verify_fix_commit: could not read the commits: %r", exc)
+            return "", "could not read the commits of this pull request"
+        matches = [s for s in shas if s.startswith(wanted)]
+        if len(matches) != 1:
+            # GitHub's pull request commits endpoint returns at most 250 commits. At or past the
+            # cap, a missing SHA may be a read limit, not a real mismatch.
+            if len(shas) >= _PR_COMMITS_API_CAP:
+                return "", (
+                    "cannot be verified, this pull request has too many commits for the "
+                    "commit list to be complete"
+                )
+            return "", f"`{wanted[:12]}` is not a commit of this pull request"
+        full = matches[0]
+        if not reported_commit or not re.fullmatch(r"[0-9a-fA-F]{40}", reported_commit):
+            return "", "cannot be placed after the last review, the reviewed commit is unknown"
+        # Ancestry decides the order, not the position in a list: the fix commit must descend
+        # from the commit the bot reviewed and must not be reachable from it.
+        try:
+            cmp_resp = self.client.request(
+                "GET", f"/repos/{c.owner}/{c.repo}/compare/{reported_commit.lower()}...{full}"
+            )
+            if cmp_resp.status_code >= 400:
+                _log.warning("github: verify_fix_commit: compare gave HTTP %s", cmp_resp.status_code)
+                return "", (
+                    "cannot be placed after the last review, the reviewed commit is not an "
+                    "ancestor of it (a force push can cause this)"
+                )
+            cmp = cmp_resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            _log.warning("github: verify_fix_commit: could not compare: %r", exc)
+            return "", "could not compare the fix commit with the reviewed commit"
+        if not (
+            isinstance(cmp, dict) and cmp.get("status") == "ahead"
+            and isinstance(cmp.get("ahead_by"), int) and cmp["ahead_by"] >= 1
+            and cmp.get("behind_by") == 0
+        ):
+            return "", f"`{full[:12]}` is not after the commit the bot reviewed, so it cannot fix the finding"
+        if not path:
+            return "", "has no file to check against, so a fix commit cannot be verified for this finding"
+        if path:
+            try:
+                resp = self.client.request("GET", f"/repos/{c.owner}/{c.repo}/commits/{full}")
+                if resp.status_code >= 400:
+                    _log.warning("github: verify_fix_commit: fix commit gave HTTP %s", resp.status_code)
+                    return "", "could not read the fix commit"
+                files = resp.json().get("files") or []
+            except (httpx.HTTPError, ValueError, AttributeError) as exc:
+                _log.warning("github: verify_fix_commit: could not read the fix commit: %r", exc)
+                return "", "could not read the fix commit"
+            names = {
+                n for f in files if isinstance(f, dict)
+                for n in (f.get("filename"), f.get("previous_filename")) if isinstance(n, str)
+            }
+            if path not in names:
+                return "", f"`{full[:12]}` does not change `{path}`, the file of the finding"
+        return full, ""
+
     def get_pr_author(self) -> str | None:
         """The login of the pull request author, read fresh. ``None`` when it cannot be read."""
         try:
@@ -3198,7 +3427,11 @@ class GitHubProvider:
         if len(self._errors) != errors_before:
             return 0
         try:
-            open_blockers = self._prior_blockers_from(reviews, threads)
+            # A finding under an honored author waiver no longer blocks, so a stale
+            # CHANGES_REQUESTED review can go. The waiver never produces an APPROVE.
+            open_blockers = self._prior_blockers_from(
+                reviews, threads, waivers=self._honored_waivers(reviews), waived_out=[]
+            )
         except Exception as exc:  # noqa: BLE001 -- fail closed on any error
             _log.warning("github: could not read open findings, dismissing no review: %s", exc)
             return 0
@@ -3432,6 +3665,9 @@ def _build_inline_comment_body(
 
     Parameters
     ----------
+    f:
+        The finding to render: its severity, source, text, remediation and the
+        location the marker records.
     finding_id:
         Optional stable per-PR ID (e.g. 3 → ``**[F3]**``).  When provided,
         the token is inserted between severity and source tag, mirroring

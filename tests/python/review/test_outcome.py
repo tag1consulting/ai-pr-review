@@ -336,3 +336,57 @@ def test_no_prior_blockers_still_approves() -> None:
 def test_prior_blockers_must_be_keyword_only() -> None:
     with pytest.raises(TypeError):
         classify_review_outcome([], [], "quick", ("F1",))  # type: ignore[misc]
+
+
+# ---------------------------------------------------------------------------
+# Author waivers (AI_AUTHOR_VERDICT_ROLE): green check, never an APPROVE
+# ---------------------------------------------------------------------------
+
+
+def test_a_waiver_in_force_turns_a_clean_run_into_comment_but_keeps_the_gate_green() -> None:
+    out = classify_review_outcome([], [], "quick", prior_waived=("F1",))
+    assert out.event == "COMMENT"  # the bot never approves while a waiver is in force
+    assert out.may_approve is True  # so AI_FAIL_ON_FINDINGS exits 0
+    assert out.risk == "None" and out.incomplete is False
+
+
+def test_a_waiver_in_force_turns_a_medium_low_approve_into_comment_with_the_gate_green() -> None:
+    out = classify_review_outcome([_medium(), _low()], [], "quick", prior_waived=("F1",))
+    assert out.event == "COMMENT" and out.may_approve is True
+
+
+def test_a_waiver_never_hides_a_new_high_or_critical_finding() -> None:
+    for finding in (_high(), _critical()):
+        out = classify_review_outcome([finding], [], "full", prior_waived=("F1",))
+        assert out.event == "REQUEST_CHANGES" and out.may_approve is False
+
+
+def test_an_unwaived_earlier_blocker_still_blocks_when_a_waiver_exists_too() -> None:
+    out = classify_review_outcome([], [], "quick", prior_blockers=("F2",), prior_waived=("F1",))
+    assert out.event == "COMMENT" and out.may_approve is False
+
+
+def test_an_unknown_earlier_state_still_blocks_when_a_waiver_exists_too() -> None:
+    out = classify_review_outcome([], [], "quick", prior_blockers=None, prior_waived=("F1",))
+    assert out.event == "COMMENT" and out.may_approve is False
+
+
+def test_a_failed_agent_still_makes_the_run_incomplete_under_a_waiver() -> None:
+    out = classify_review_outcome([], ["code-reviewer"], "quick", prior_waived=("F1",))
+    assert out.event == "COMMENT" and out.may_approve is False and out.incomplete is True
+
+
+def test_no_waiver_still_approves() -> None:
+    assert classify_review_outcome([], [], "quick", prior_waived=()).event == "APPROVE"
+
+
+def test_a_waiver_keeps_the_gate_green_under_every_ceiling() -> None:
+    out = classify_review_outcome([], [], "quick", prior_waived=("F1",))
+    for ceiling in ("approve", "request-changes", "comment"):
+        capped = cap_review_outcome(out, ceiling)  # type: ignore[arg-type]
+        assert capped.event == "COMMENT" and capped.may_approve is True
+
+
+def test_prior_waived_must_be_keyword_only() -> None:
+    with pytest.raises(TypeError):
+        classify_review_outcome([], [], "quick", (), ("F1",))  # type: ignore[misc]

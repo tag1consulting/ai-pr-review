@@ -84,6 +84,7 @@ def classify_review_outcome(
     mode: ReviewMode,
     *,
     prior_blockers: Sequence[str] | None = (),
+    prior_waived: Sequence[str] = (),
 ) -> ReviewOutcome:
     """Classify a review outcome from findings and failed-agent tracking.
 
@@ -104,6 +105,12 @@ def classify_review_outcome(
             ``None`` means the earlier state could not be read. A non-empty
             sequence or ``None`` turns an APPROVE into COMMENT and sets
             ``may_approve=False``, so ``AI_FAIL_ON_FINDINGS`` also fails.
+        prior_waived: Labels of the author waivers in force (``AI_AUTHOR_VERDICT_ROLE``). A waiver
+            lets the PR author clear a false positive, but the bot must never approve because of
+            something the author wrote. A waiver in force therefore turns an APPROVE into COMMENT,
+            and keeps ``may_approve=True`` so the gate is green. A new High or Critical finding, an
+            unwaived earlier blocker, an unreadable earlier state and a failed agent all still
+            block as before.
     """
     if mode not in _VALID_MODES:
         raise ValueError(
@@ -112,6 +119,7 @@ def classify_review_outcome(
     finding_total = len(findings)
     any_failed = len(failed_agents) > 0
     prior_blocked = prior_blockers is None or len(prior_blockers) > 0
+    waived = len(prior_waived) > 0
 
     if finding_total == 0:
         if any_failed:
@@ -124,7 +132,7 @@ def classify_review_outcome(
             )
         return ReviewOutcome(
             risk="None",
-            event="COMMENT" if prior_blocked else "APPROVE",
+            event="COMMENT" if (prior_blocked or waived) else "APPROVE",
             may_approve=not prior_blocked,
             incomplete=False,
             finding_total=0,
@@ -143,10 +151,13 @@ def classify_review_outcome(
         risk = "Low"
         event = "APPROVE"
 
+    may_approve = event == "APPROVE"
     if (any_failed or prior_blocked) and event == "APPROVE":
         event = "COMMENT"
-
-    may_approve = event == "APPROVE"
+        may_approve = False
+    elif waived and event == "APPROVE":
+        # Never approve over a waiver, but the earlier blockers are waived, so the gate is green.
+        event = "COMMENT"
     incomplete = any_failed
 
     return ReviewOutcome(

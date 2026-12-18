@@ -616,6 +616,8 @@ def _run_dismiss_capturing_approve_allowed(monkeypatch, ceiling: str) -> bool:
 
     def fake_dismiss_by_finding_id(
         provider, finding_id, *, actor, command, approve_allowed=False, commit_sha="",
+        author_verdict_role="none",
+        reason="",
     ):
         captured["approve_allowed"] = approve_allowed
         return DismissResult(reply="handled")
@@ -693,3 +695,44 @@ def test_a_genuine_miss_has_no_refusal_notice(monkeypatch) -> None:
 
     assert "::notice::reaction=confused" in result.stderr
     assert "refused" not in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# AI_AUTHOR_VERDICT_ROLE: the opt-in author exception reaches the handler
+# ---------------------------------------------------------------------------
+
+
+def _run_dismiss_capturing_author_role(monkeypatch, extra_args: list[str], env: dict[str, str] | None = None):
+    import ai_pr_review.slash.github_ops as github_ops_module
+    from ai_pr_review.slash.github_ops import DismissResult
+
+    captured: dict[str, str] = {}
+
+    def fake_dismiss_by_finding_id(
+        provider, finding_id, *, actor, command, approve_allowed=False, commit_sha="",
+        author_verdict_role="none",
+        reason="",
+    ):
+        captured["role"] = author_verdict_role
+        return DismissResult(reply="handled", author_exception="admin" if author_verdict_role == "admin" else "")
+
+    monkeypatch.setattr(github_ops_module, "dismiss_by_finding_id", fake_dismiss_by_finding_id)
+    provider, _ = _make_provider(lambda req: httpx.Response(404))
+    monkeypatch.setattr(vcs_module, "provider_from_env", lambda: provider)
+    result = CliRunner().invoke(cli, _base_args(3, feedback_loop=False) + extra_args, env=env)
+    assert result.exit_code == 0, result.output
+    return captured["role"], result
+
+
+def test_author_verdict_role_defaults_to_none(monkeypatch) -> None:
+    monkeypatch.delenv("AI_AUTHOR_VERDICT_ROLE", raising=False)
+    role, _ = _run_dismiss_capturing_author_role(monkeypatch, [])
+    assert role == "none"
+
+
+def test_author_verdict_role_comes_from_the_flag_and_the_env_var(monkeypatch) -> None:
+    role, result = _run_dismiss_capturing_author_role(monkeypatch, ["--author-verdict-role", "admin"])
+    assert role == "admin"
+    assert "::notice::dismiss: the PR author cleared a finding under author-verdict-role=admin." in result.stderr
+    role, _ = _run_dismiss_capturing_author_role(monkeypatch, [], env={"AI_AUTHOR_VERDICT_ROLE": "maintain"})
+    assert role == "maintain"

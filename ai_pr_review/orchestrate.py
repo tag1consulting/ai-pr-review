@@ -8,7 +8,7 @@ roster, and a VcsProvider.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -23,6 +23,7 @@ from ai_pr_review.agents.roster import AgentSpec
 from ai_pr_review.findings.extract import Extraction, extract_with_status, is_unreadable
 from ai_pr_review.findings.merge import merge_findings
 from ai_pr_review.findings.models import Finding
+from ai_pr_review.findings.scope import is_analyzer_source
 from ai_pr_review.findings.suppress import SuppressionRule, apply_suppressions
 from ai_pr_review.llm.client import EXIT_PROMPT_TOO_LONG
 from ai_pr_review.review.outcome import (
@@ -38,6 +39,8 @@ from ai_pr_review.vcs._blockers import (
     drop_rereviewed,
     render_notice,
 )
+from ai_pr_review.vcs._finding_ids import fingerprint, split_fingerprint
+from ai_pr_review.vcs._waivers import Waiver, render_waived_notice
 from ai_pr_review.vcs.http import RetryExhaustedError
 from ai_pr_review.vcs.protocol import (
     DiffContext,
@@ -168,6 +171,93 @@ def _load_prior_blockers(provider: VcsProvider) -> PriorBlockers:
             prior.known, ",".join(b.label for b in prior.blockers) or "-",
         )
     return prior
+
+
+_WAIVER_LINE_DRIFT = 3
+
+
+def _matching_waiver(f: Finding, waivers: Mapping[str, Waiver]) -> Waiver | None:
+    """The waiver that covers *f*: the exact fingerprint, else the same finding text from the same
+    source in the same file, a few lines away. The text must be identical (same text hash), so a
+    waiver follows a finding that a push moved but never a different finding that sits nearby.
+    """
+    exact = waivers.get(fingerprint(f))
+    if exact is not None:
+        return exact
+    # An analyzer writes the same text for every instance of a rule, so the text does not say
+    # which instance a waiver was for. Analyzer findings match only on the exact fingerprint.
+    if is_analyzer_source(f.source):
+        return None
+    text_hash = fingerprint(f).rsplit("|", 1)[-1]
+    best: tuple[int, Waiver] | None = None
+    for fp, waiver in waivers.items():
+        try:
+            source, path, line, waived_hash = split_fingerprint(fp)
+            drift = abs(int(line) - int(f.line or 0))
+        except ValueError:
+            continue
+        close = (
+            source == f.source and path == f.file and waived_hash == text_hash
+            and bool(f.line) and drift <= _WAIVER_LINE_DRIFT
+        )
+        if close and (best is None or drift < best[0]):
+            best = (drift, waiver)
+    return best[1] if best else None
+
+
+def _apply_waivers(
+    prior: PriorBlockers,
+    kept: list[Finding],
+    raw_findings: Sequence[Finding],
+    provider: object | None = None,
+) -> tuple[PriorBlockers, list[Finding]]:
+    """Honor the author waivers for this run (`AI_AUTHOR_VERDICT_ROLE`).
+
+    A `fixed` waiver whose finding is reported again unchanged stops counting. A finding
+    under a waiver in force is dropped from `kept`, so it neither drives REQUEST_CHANGES
+    nor gets posted again. The waiver never lets the bot approve, see `classify_review_outcome`.
+    """
+    if not prior.honored_waivers:
+        return prior, kept
+    try:
+        # `kept` has been through the roll-up and merge steps, so its fingerprints can differ from
+        # the raw ones. A recurrence in either set lapses a `fixed` waiver.
+        seen = {fingerprint(f) for f in (*raw_findings, *kept)}
+        for f in (*raw_findings, *kept):
+            near = _matching_waiver(f, prior.honored_waivers)
+            if near is not None:
+                seen.add(near.fingerprint)
+        before = set(prior.honored_waivers)
+        prior = prior.without_recurred_fixed(seen)
+        lapsed = before - set(prior.honored_waivers)
+        if lapsed and hasattr(provider, "lapsed_waiver_fps"):
+            # The provider writes a tombstone for each, so the lapse holds on later runs.
+            provider.lapsed_waiver_fps = set(lapsed)
+        rank = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
+        waivers = prior.honored_waivers
+
+        used: set[str] = set()
+
+        def _covered(f: Finding) -> bool:
+            waiver = _matching_waiver(f, waivers)
+            # A waiver covers one finding, at the severity it was recorded at. A worse finding, or
+            # a second finding for the same waiver, needs a new decision.
+            if waiver is None or waiver.fingerprint in used:
+                return False
+            if rank.get(f.severity, -1) < rank.get(waiver.severity, -1):
+                return False
+            used.add(waiver.fingerprint)
+            return True
+
+        return prior, [f for f in kept if not _covered(f)]
+    except Exception as exc:  # noqa: BLE001 -- fail closed: keep every finding
+        logger.warning(
+            "waiver filtering failed, every waiver is dropped and the findings stay: %s",
+            exc,
+            exc_info=True,
+        )
+        # Fail closed: a waiver the run could not check must not keep the gate green.
+        return prior.without_waivers(), kept
 
 
 TokenRenderer = Callable[
@@ -328,10 +418,12 @@ def _post_skip(
                     "(head_sha=%s); proceeding without rollup: %s",
                     diff.head_sha, exc, exc_info=True,
                 )
+    skip_prior, kept = _apply_waivers(_load_prior_blockers(provider), kept, cfg.extra_findings, provider)
     outcome = cap_review_outcome(
         classify_review_outcome(
             [_AsFindingLike(f) for f in kept], [f.name for f in failed_agents], cfg.mode,
-            prior_blockers=_load_prior_blockers(provider).labels(),
+            prior_blockers=skip_prior.labels(),
+            prior_waived=skip_prior.waiver_labels(),
         ),
         cfg.approval_ceiling,
     )
@@ -565,12 +657,14 @@ async def run_review(
             # A finding with no line number still keeps a blocker on its file.
             [(f.file, f.line or 0) for f in raw_findings if f.file],
         )
+    prior_blockers, kept = _apply_waivers(prior_blockers, kept, raw_findings, provider)
     outcome = cap_review_outcome(
         classify_review_outcome(
             [_AsFindingLike(f) for f in kept],
             [f.name for f in failures],
             cfg.mode,
             prior_blockers=prior_blockers.labels(),
+            prior_waived=prior_blockers.waiver_labels(),
         ),
         cfg.approval_ceiling,
     )
@@ -612,6 +706,11 @@ async def run_review(
     blocker_notice = render_notice(prior_blockers)
     if blocker_notice:
         usage_warning = blocker_notice + ("\n\n" + usage_warning if usage_warning else "")
+    # The waived list is visible to the reviewers, and the waivers marker carries the
+    # records themselves, so the next run still honors them.
+    waived_notice = render_waived_notice(prior_blockers.honored_waivers.values())
+    if waived_notice:
+        usage_warning = waived_notice + ("\n\n" + usage_warning if usage_warning else "")
 
     # GHSA-2p82-w46c-x48v: say in the review body how many findings suppression
     # rules hid, and which rules. It joins the warnings segment, so no provider changes.

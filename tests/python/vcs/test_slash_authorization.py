@@ -103,10 +103,16 @@ class _World:
     """One open CHANGES_REQUESTED bot review (41) on SHA_REVIEWED with one unresolved thread."""
 
     def __init__(self, *, pr_author: str = "bob", pr_status: int = 200, review_commit: Any = SHA_REVIEWED,
+                 roles: dict[str, tuple[str, str]] | None = None, role_status: int = 200,
                  head_sha: str = SHA_REVIEWED, body: str = f"x\n{INLINE_MARKER}", review_body: str | None = None,
                  review_put_status: int = 200, fail_threads_page2: bool = False,
                  fail_reviews_page2: bool = False) -> None:
         self.state = "CHANGES_REQUESTED"
+        # login -> (permission, role_name) for the collaborator permission API. None means the
+        # endpoint must not be called at all.
+        self.roles = roles
+        self.role_status = role_status
+        self.role_requests: list[str] = []
         self.pr_author = pr_author
         self.pr_status = pr_status
         self.review_commit = review_commit
@@ -126,6 +132,14 @@ class _World:
 
     def handler(self, req: httpx.Request) -> httpx.Response:
         url = str(req.url)
+        if req.method == "GET" and "/collaborators/" in req.url.path:
+            self.role_requests.append(req.url.path)
+            assert self.roles is not None, "the role endpoint must not be called"
+            if self.role_status >= 400:
+                return httpx.Response(self.role_status, text="nope")
+            login = req.url.path.split("/")[-2]
+            permission, role_name = self.roles.get(login, ("none", "none"))
+            return httpx.Response(200, json={"permission": permission, "role_name": role_name})
         if req.method == "GET" and req.url.path == "/repos/o/r/pulls/1":
             if self.pr_status >= 400:
                 return httpx.Response(self.pr_status, text="nope")
@@ -755,3 +769,272 @@ def test_a_body_level_verdict_dismisses_nothing_while_an_inline_high_is_open() -
     world = _TwoReviews(body_level_second=True)
     dismiss_by_finding_id(_provider(world.handler), 5, actor="alice", command="dismiss", approve_allowed=False)
     assert world.states == {41: "CHANGES_REQUESTED", 42: "CHANGES_REQUESTED"}
+
+
+# --- the opt-in author exception (AI_AUTHOR_VERDICT_ROLE) ---------------------------------------
+
+from ai_pr_review.vcs._permission import (  # noqa: E402
+    author_verdict_role_allows,
+    fetch_role,
+    normalize_author_verdict_role,
+)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("none", "none"), ("maintain", "maintain"), ("admin", "admin"), (" Admin ", "admin"), ("MAINTAIN", "maintain"),
+     ("write", "none"), ("true", "none"), ("", "none"), ("owner", "none")],
+)
+def test_the_setting_is_normalized_and_an_unknown_value_is_none(value: str, expected: str) -> None:
+    assert normalize_author_verdict_role(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("setting", "permission", "role_name", "allowed"),
+    [
+        ("none", "admin", "admin", False),
+        ("admin", "admin", "admin", True),
+        ("admin", "write", "maintain", False),
+        ("admin", "write", "write", False),
+        ("maintain", "admin", "admin", True),
+        ("maintain", "write", "maintain", True),
+        ("maintain", "write", "write", False),
+        ("maintain", "read", "triage", False),
+        ("maintain", "write", "release-manager", False),  # a custom role fails closed
+        ("maintain", "", "", False),
+        ("garbage", "admin", "admin", False),
+    ],
+)
+def test_the_role_matrix(setting: str, permission: str, role_name: str, allowed: bool) -> None:
+    assert author_verdict_role_allows(setting, permission, role_name) is allowed
+
+
+def test_fetch_role_reads_permission_and_role_name_lowercased() -> None:
+    prov = _provider(_perm_handler(httpx.Response(200, json={"permission": "WRITE", "role_name": "Maintain"})))
+    assert fetch_role(prov.client, "o", "r", "alice") == ("write", "maintain")
+
+
+@pytest.mark.parametrize(
+    "response",
+    [httpx.Response(404), httpx.Response(500), httpx.Response(200, text="not json"),
+     httpx.Response(200, json=["x"]), httpx.Response(200, json={}), httpx.ConnectError("down")],
+)
+def test_fetch_role_fails_closed(response: httpx.Response | Exception) -> None:
+    prov = _provider(_perm_handler(response))
+    assert fetch_role(prov.client, "o", "r", "alice") == ("", "")
+
+
+def test_fetch_role_makes_no_request_for_an_invalid_login() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request for an invalid login")
+
+    assert fetch_role(_provider(handler).client, "o", "r", "../evil") == ("", "")
+
+
+def _author_world(role: tuple[str, str] | None, **kwargs: Any) -> _World:
+    roles = None if role is None else {"bob": role}
+    return _World(pr_author="bob", body=_VERDICT_BODY, roles=roles, **kwargs)
+
+
+def test_the_default_setting_never_asks_for_a_role_and_still_refuses_the_author() -> None:
+    world = _author_world(None)  # the role endpoint would raise
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="dismiss")
+    assert result.verdict_refused is True and world.review_puts == [] and world.role_requests == []
+    assert "cannot clear a finding on their own pull request, so nothing was changed" in result.reply
+
+
+def _waiver_world(role: tuple[str, str] | None, **kwargs: Any) -> _World:
+    """Like `_author_world`, but the finding is a real High one that `prior_blocking_findings` reads."""
+    from ai_pr_review.findings.models import Finding
+    from ai_pr_review.vcs._finding_ids import fingerprint
+    from ai_pr_review.vcs.github import _build_inline_comment_body
+
+    finding = Finding(severity="High", confidence=90, category="injection", source="security-reviewer",
+                      file="api.py", line=10, finding="leak", remediation="x")
+    thread_body = _build_inline_comment_body(finding, finding_id=4)
+    review_body = f"review\n{INLINE_MARKER}\n" + build_id_map_marker({fingerprint(finding): 4})
+    roles = None if role is None else {"bob": role}
+    world = _World(pr_author="bob", body=thread_body, review_body=review_body, roles=roles, **kwargs)
+    # GraphQL reports the bot as `github-actions`, without the `[bot]` that REST adds.
+    world.nodes[0]["comments"]["nodes"][0]["author"]["login"] = "github-actions"
+    world.waiver_fp = fingerprint(finding)  # type: ignore[attr-defined]
+    return world
+
+
+_REASON = "the scanner reads a stale cache here"
+_SHA40 = "a" * 40
+
+
+@pytest.mark.parametrize(("setting", "role"), [("admin", ("admin", "admin")), ("maintain", ("write", "maintain")),
+                                                ("maintain", ("admin", "admin"))])
+def test_an_author_with_a_role_that_meets_the_setting_records_a_waiver_not_a_verdict(
+    setting: str, role: tuple[str, str]
+) -> None:
+    """A verdict clears a blocker on every later run, and a later clean run would approve the
+    author's own PR. The author exception therefore records a waiver, never a verdict."""
+    from ai_pr_review.vcs._waivers import extract_waivers
+    from ai_pr_review.vcs.marker import extract_verdicts
+
+    world = _waiver_world(role)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="false-positive",
+                                   author_verdict_role=setting, reason=_REASON)
+    assert result.verdict_refused is False
+    assert result.thread_resolved is True and result.acted is True
+    assert result.feedback_eligible is False and result.pr_approved is False
+    assert result.author_exception == setting
+    assert extract_verdicts(world.review_body) == {}
+    waiver = extract_waivers(world.review_body)[world.waiver_fp]
+    assert (waiver.actor, waiver.command, waiver.severity) == ("bob", "false-positive", "High")
+    assert waiver.reason == _REASON and waiver.finding_id == 4
+    assert world.approvals == []
+    # The waived finding no longer holds the stale CHANGES_REQUESTED review.
+    assert result.review_dismissed is True and world.dismissals == 1
+    assert "will not approve" in result.reply
+
+
+def test_a_high_finding_needs_a_written_reason_from_the_author() -> None:
+    world = _waiver_world(("admin", "admin"))
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="dismiss",
+                                   author_verdict_role="admin")
+    assert result.verdict_refused is True and result.author_exception == ""
+    assert "needs a written reason" in result.reply
+    assert world.review_puts == [] and world.dismissals == 0
+
+
+def test_fixed_from_the_author_needs_a_sha_that_the_pull_request_contains() -> None:
+    from .test_fix_commit_verification import LATER, REVIEWED, _Fix
+
+    world = _waiver_world(("admin", "admin"))
+    fix = _Fix(world, commits=[REVIEWED, LATER], files={LATER: ["api.py"]})
+    short = dismiss_by_finding_id(_provider(fix.handler), 4, actor="bob", command="fixed",
+                                  author_verdict_role="admin", commit_sha="abc1234")
+    assert short.verdict_refused is True and "not a commit of this pull request" in short.reply
+    assert world.review_puts == []
+    ok = dismiss_by_finding_id(_provider(fix.handler), 4, actor="bob", command="fixed",
+                               author_verdict_role="admin", commit_sha=LATER)
+    assert ok.verdict_refused is False and ok.pr_approved is False
+
+
+def test_the_author_exception_applies_to_an_inline_reply_too() -> None:
+    from ai_pr_review.vcs._waivers import extract_waivers
+
+    from .test_fix_commit_verification import LATER, REVIEWED, _Fix
+
+    world = _waiver_world(("admin", "admin"))
+    fix = _Fix(world, commits=[REVIEWED, LATER], files={LATER: ["api.py"]})
+    result = dismiss_inline_reply(_provider(fix.handler), 77, None, actor="bob", command="fixed",
+                                  author_verdict_role="admin", commit_sha=LATER)
+    assert result.verdict_refused is False and result.author_exception == "admin"
+    assert result.thread_resolved is True
+    assert extract_waivers(world.review_body)[world.waiver_fp].sha == LATER
+    assert result.feedback_eligible is False
+
+
+@pytest.mark.parametrize(
+    ("setting", "role", "shown"),
+    [("admin", ("write", "maintain"), "maintain"), ("maintain", ("write", "write"), "write"),
+     ("maintain", ("write", "release-manager"), "release-manager"), ("admin", ("read", "read"), "read"),
+     ("maintain", ("none", "none"), "none")],
+)
+def test_an_author_whose_role_is_too_low_is_refused_and_told_why(setting: str, role: tuple[str, str], shown: str) -> None:
+    world = _waiver_world(role)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="dismiss",
+                                   author_verdict_role=setting)
+    assert result.verdict_refused is True and result.author_exception == ""
+    assert world.review_puts == [] and world.dismissals == 0
+    assert f"({setting})" in result.reply and f"`{shown}`" in result.reply
+
+
+def test_an_unreadable_role_refuses_the_author() -> None:
+    world = _waiver_world(("admin", "admin"), role_status=500)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="dismiss",
+                                   author_verdict_role="admin")
+    assert result.verdict_refused is True and world.review_puts == []
+    assert "`unknown`" in result.reply
+
+
+def test_an_unknown_setting_value_keeps_the_rule() -> None:
+    world = _waiver_world(None)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="dismiss",
+                                   author_verdict_role="true")
+    assert result.verdict_refused is True and world.role_requests == []
+
+
+def test_an_unreadable_pr_author_is_still_refused_under_the_exception() -> None:
+    world = _World(pr_status=500, body=_VERDICT_BODY, roles=None)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="dismiss",
+                                   author_verdict_role="admin")
+    assert result.verdict_refused is True and world.review_puts == [] and world.role_requests == []
+    assert "could not read the pull request author" in result.reply
+
+
+def test_the_exception_never_lets_the_author_approve_their_own_pr() -> None:
+    """GHSA-w78g-2cr2-mhpm: the clear may go through, but the APPROVE step has its own author check."""
+    world = _World(pr_author="bob", roles={"bob": ("admin", "admin")})
+    result = dismiss_inline_reply(_provider(world.handler), 77, None, actor="bob", command="dismiss",
+                                  approve_allowed=True, author_verdict_role="admin")
+    assert result.verdict_refused is False and result.author_exception == "admin"
+    assert world.approvals == []
+    assert result.pr_approved is False
+
+
+def test_another_user_is_not_affected_by_the_setting_and_no_role_is_read() -> None:
+    world = _World(pr_author="bob", body=_VERDICT_BODY, roles=None)
+    result = dismiss_by_finding_id(_provider(world.handler), 4, actor="alice", command="dismiss",
+                                   author_verdict_role="admin")
+    assert result.verdict_refused is False and result.author_exception == ""
+    assert world.role_requests == []
+    assert "author-verdict-role" not in result.reply
+
+
+def test_the_author_exception_waives_a_body_level_finding() -> None:
+    """A body-level finding has no thread. The waiver is the only record, and it never approves."""
+    from ai_pr_review.findings.models import Finding
+    from ai_pr_review.vcs._body import format_body_finding
+    from ai_pr_review.vcs._finding_ids import fingerprint
+    from ai_pr_review.vcs._waivers import extract_waivers
+    from ai_pr_review.vcs.marker import extract_verdicts
+
+    finding = Finding(severity="High", confidence=80, category="other", finding="leak", source="phpcs",
+                      file="legacy.py", line=5, remediation="x")
+    review_body = ("### Findings not attached to specific lines\n\n"
+                   + format_body_finding(finding, finding_id=3) + "\n"
+                   + build_id_map_marker({fingerprint(finding): 3}) + "\n")
+    world = _World(pr_author="bob", roles={"bob": ("admin", "admin")}, review_body=review_body)
+    result = dismiss_by_finding_id(_provider(world.handler), 3, actor="bob", command="wont-fix",
+                                   author_verdict_role="admin", reason=_REASON)
+    assert result.verdict_refused is False and result.acted is True
+    assert result.author_exception == "admin" and result.feedback_eligible is False
+    assert extract_verdicts(world.review_body) == {}
+    assert fingerprint(finding) in extract_waivers(world.review_body)
+    assert world.approvals == []
+
+
+def test_a_later_run_still_sees_the_finding_as_a_blocker_after_the_author_exception() -> None:
+    """The end state that matters: with no verdict in the marker, the High finding is still a prior blocker,
+    so no later run can approve over it. A verdict from another user does clear it (control)."""
+    from ai_pr_review.vcs._blockers import collect_prior_blockers
+    from ai_pr_review.vcs.marker import extract_verdicts
+
+    world = _author_world(("admin", "admin"))
+    dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="dismiss", author_verdict_role="admin",
+                          reason=_REASON)
+    verdicts = extract_verdicts(world.review_body)
+    assert verdicts == {}
+
+    def blockers(v: dict[str, str]) -> tuple[Any, ...]:
+        return collect_prior_blockers(thread_items=[("High", 4, [_FP], "api.py:10")], verdicts=v, id_map={_FP: 4})
+
+    assert len(blockers(verdicts)) == 1  # the author exception left the High finding blocking
+    other = _author_world(("admin", "admin"))
+    dismiss_by_finding_id(_provider(other.handler), 4, actor="alice", command="dismiss")
+    assert blockers(extract_verdicts(other.review_body)) == ()  # another user's verdict clears it
+
+
+def test_a_reason_with_an_apostrophe_is_stored_without_html_entities() -> None:
+    from ai_pr_review.vcs._waivers import extract_waivers
+
+    world = _waiver_world(("admin", "admin"))
+    dismiss_by_finding_id(_provider(world.handler), 4, actor="bob", command="false-positive",
+                          author_verdict_role="admin", reason="it&#x27;s a stale cache")
+    assert extract_waivers(world.review_body)[world.waiver_fp].reason == "it's a stale cache"

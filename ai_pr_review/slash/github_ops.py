@@ -31,12 +31,13 @@ GitHub-only: GitLab and Bitbucket have no F-ID / id-map system.
 
 from __future__ import annotations
 
+import html
 import logging
 import os as _os
 import re
 import sys as _sys
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final
 
 import httpx
@@ -53,6 +54,7 @@ from ai_pr_review.slash.github_orchestration import (
     parse_inline_comment_header,
 )
 from ai_pr_review.vcs._finding_ids import _ID_RE, fingerprint_for_finding_id
+from ai_pr_review.vcs._permission import author_verdict_role_allows, normalize_author_verdict_role
 from ai_pr_review.vcs._stale import is_owned_by_us
 from ai_pr_review.vcs._thread import (
     count_unresolved_owned_threads,
@@ -68,6 +70,13 @@ from ai_pr_review.vcs._thread import (
 )
 from ai_pr_review.vcs._thread import (
     first_comment_review_id as _thread_review_id,
+)
+from ai_pr_review.vcs._waivers import (
+    Waiver,
+    clean_reason,
+    merge_waivers,
+    reason_problem,
+    upsert_waivers_marker,
 )
 from ai_pr_review.vcs.marker import extract_inline_meta, extract_judge_map, upsert_verdicts_marker
 
@@ -146,6 +155,9 @@ class DismissResult:
     # author (or the author could not be read). Nothing was changed, and
     # `feedback_eligible` stays False.
     verdict_refused: bool = False
+    # The `AI_AUTHOR_VERDICT_ROLE` setting ("maintain" or "admin") when the actor is the pull
+    # request author and the author exception let the command through. Empty otherwise.
+    author_exception: str = ""
     # Judge-pass state for the feedback-store entry's `extras` (judge-verdict
     # instrumentation, #841): read back from the inline comment's own
     # metadata marker (`vcs.marker.extract_inline_meta`) for an INLINE
@@ -321,7 +333,152 @@ _UNSAVED_VERDICT_NOTE = (
 )
 
 
-def _verdict_refusal(provider: GitHubProvider, actor: str, errors_before: int) -> DismissResult | None:
+@dataclass
+class _VerdictCtx:
+    """Carries the author exception from `_verdict_refusal` up to the public entry point."""
+
+    author_exception: str = ""
+    # The author waiver this command records, when the finding blocks (High or Critical).
+    waiver: Waiver | None = None
+
+
+_AUTHOR_EXCEPTION_NOTE = (
+    "\n\n_The pull request author ran this under the `author-verdict-role` setting ({setting}). "
+    "A High or Critical finding is recorded as an author waiver, not as a verdict, so the review "
+    "check can pass but the bot will not approve this pull request. Another user with write "
+    "access can clear it with a verdict._"
+)
+
+_UNSAVED_WAIVER_NOTE = (
+    " The waiver could not be saved, so the finding still blocks. See the run log and try again."
+)
+_AUTHOR_NO_BLOCK_NOTE = (
+    " This finding does not block the review, so no waiver was needed and nothing was recorded."
+)
+
+
+def _check_author_fix(
+    provider: GitHubProvider, finding_id: int, *, actor: str, commit_sha: str, errors_before: int
+) -> tuple[str, DismissResult | None]:
+    """Verify an author's `fixed <sha>` against the pull request. Returns `(full_sha, refusal)`.
+
+    The bot never checked the SHA for other users. For the author it must name a commit of this
+    pull request, pushed after the last review that listed the finding, that changes the
+    finding's file. Runs before anything changes.
+    """
+    from ai_pr_review.vcs._canonical import fingerprint_location
+
+    def refuse(why: str) -> tuple[str, DismissResult]:
+        return "", DismissResult(
+            reply=f"@{actor} the pull request author's `fixed` {why}. Nothing was changed.",
+            verdict_refused=True,
+            errors=tuple(provider._errors[errors_before:]),
+        )
+
+    mark = len(provider._errors)
+    reviews = provider.list_bot_reviews()
+    if len(provider._errors) != mark:
+        return refuse("could not be checked, the earlier reviews could not be read")
+    bodies = [str(r.get("body") or "") for r in reviews]
+    fp = fingerprint_for_finding_id(bodies, finding_id)
+    if not fp:
+        return refuse("could not be checked, the finding was not found in the earlier reviews")
+    path = fingerprint_location(fp)[0]
+    reported = None
+    if fp:
+        for r in sorted(reviews, key=lambda r: int(r["id"]) if isinstance(r.get("id"), int) else 0, reverse=True):
+            if fp in str(r.get("body") or "") and isinstance(r.get("commit_id"), str):
+                reported = r["commit_id"]
+                break
+    full, why = provider.verify_fix_commit(commit_sha, path=path, reported_commit=reported)
+    return (full, None) if not why else refuse(why)
+
+
+def _plan_author_waiver(
+    provider: GitHubProvider,
+    finding_id: int,
+    *,
+    actor: str,
+    command: str,
+    reason: str,
+    commit_sha: str,
+    errors_before: int,
+) -> tuple[Waiver | None, DismissResult | None]:
+    """The waiver an author command records, or a refusal. Runs before anything changes.
+
+    Only a finding that blocks (High or Critical, no clearing verdict) needs a waiver. A High or
+    Critical waiver needs a written reason, and for `fixed` the full commit SHA (decision 6).
+    Any read failure refuses, so a command never half-applies.
+    """
+    mark = len(provider._errors)
+    try:
+        reviews = provider.list_bot_reviews()
+        threads = provider.fetch_review_threads()
+        failed = len(provider._errors) != mark
+        blockers = () if failed else provider._prior_blockers_from(reviews, threads)
+    except Exception as exc:  # noqa: BLE001 -- fail closed
+        _log.warning("dismiss: could not read earlier findings for a waiver: %s", exc, exc_info=True)
+        failed, blockers = True, ()
+    if failed:
+        return None, DismissResult(
+            reply=(
+                f"@{actor} could not read the earlier findings right now, so nothing was changed. "
+                "Run the command again."
+            ),
+            verdict_refused=True,
+            errors=tuple(provider._errors[errors_before:]),
+        )
+    blocker = next((b for b in blockers if b.finding_id == finding_id), None)
+    if blocker is None:
+        return None, None
+    cleaned = clean_reason(html.unescape(reason))
+    problem = reason_problem(blocker.severity, command, cleaned, commit_sha)
+    if not problem and not blocker.fingerprint:
+        problem = "this finding has no stable fingerprint, so a waiver cannot be recorded"
+    if problem:
+        return None, DismissResult(
+            reply=f"@{actor} {problem}. Nothing was changed.",
+            verdict_refused=True,
+            errors=tuple(provider._errors[errors_before:]),
+        )
+    waiver = Waiver(
+        fingerprint=str(blocker.fingerprint), actor=actor, command=command,
+        severity=blocker.severity, reason=cleaned,
+        sha=commit_sha if command == "fixed" else "", finding_id=finding_id,
+    )
+    return waiver, None
+
+
+def _record_waiver(provider: GitHubProvider, waiver: Waiver) -> bool:
+    """Best-effort: patch the canonical review's waivers marker. `False` when it was not saved."""
+    from ai_pr_review.vcs._canonical import select_canonical
+
+    try:
+        reviews = provider.list_bot_reviews()
+        canonical = select_canonical(reviews)
+        if canonical is None:
+            _warn_verdict_failure("skipping waiver: no canonical review with a non-empty body")
+            return False
+        waivers = merge_waivers(reviews)
+        waivers[waiver.fingerprint] = waiver
+        ok, status, snippet = provider.update_review_body(
+            canonical.review_id, upsert_waivers_marker(canonical.body, waivers)
+        )
+    except httpx.HTTPError as exc:
+        _warn_verdict_failure(f"failed to record the waiver: {exc!r}")
+        return False
+    if not ok:
+        _warn_verdict_failure(f"failed to record the waiver: HTTP {status}: {snippet}")
+    return ok
+
+
+def _verdict_refusal(
+    provider: GitHubProvider,
+    actor: str,
+    errors_before: int,
+    author_verdict_role: str = "none",
+    ctx: _VerdictCtx | None = None,
+) -> DismissResult | None:
     """A refusal result when the actor may not write a verdict, else `None`.
 
     A verdict in the review marker clears a blocking finding on every later run
@@ -330,14 +487,33 @@ def _verdict_refusal(provider: GitHubProvider, actor: str, errors_before: int) -
     their own pull request, and an unreadable author fails closed. Nothing changes:
     no thread is resolved, no review is dismissed, no verdict and no feedback entry
     is written.
+
+    Opt-in exception: when `author_verdict_role` is `maintain` or `admin` and the author's
+    repository role meets it (the collaborator API `role_name`, see `vcs/_permission.py`),
+    the command may go on. The role is read fresh. A custom role, an unreadable role and
+    any API error all refuse. The exception never reaches the approve step, which has its
+    own author check.
     """
     author = provider.get_pr_author()
     if author is not None and actor.casefold() != author.casefold():
         return None
+    setting = normalize_author_verdict_role(author_verdict_role)
     if author is None:
         reply = (
             f"@{actor} could not read the pull request author right now, so nothing was "
             "changed. Run the command again."
+        )
+    elif setting != "none":
+        permission, role_name = provider.get_collaborator_role(actor)
+        if author_verdict_role_allows(setting, permission, role_name):
+            if ctx is not None:
+                ctx.author_exception = setting
+            return None
+        reply = (
+            f"@{actor} the pull request author cannot clear a finding on their own pull "
+            f"request unless their repository role meets the `author-verdict-role` setting "
+            f"({setting}). Your role is `{role_name or permission or 'unknown'}`, so nothing "
+            "was changed. Another user with write access must run this command."
         )
     else:
         reply = (
@@ -346,6 +522,24 @@ def _verdict_refusal(provider: GitHubProvider, actor: str, errors_before: int) -
         )
     return DismissResult(
         reply=reply, verdict_refused=True, errors=tuple(provider._errors[errors_before:])
+    )
+
+
+def _with_author_exception(result: DismissResult, ctx: _VerdictCtx) -> DismissResult:
+    """Mark a result that went through the author exception, and say so in the reply.
+
+    The author exception never writes a verdict and never writes a feedback entry. A
+    verdict in the marker clears a blocker on every later run, and a clean later run
+    would then approve the author's own pull request. Without a verdict the finding
+    stays an earlier blocker, as for a thread that someone resolved by hand.
+    """
+    if not ctx.author_exception or result.verdict_refused:
+        return result
+    return replace(
+        result,
+        reply=result.reply + _AUTHOR_EXCEPTION_NOTE.format(setting=ctx.author_exception),
+        author_exception=ctx.author_exception,
+        feedback_eligible=False,
     )
 
 
@@ -584,6 +778,7 @@ def _dismiss_if_all_resolved(
     blocker_note = _open_blockers_note(
         provider, reviews, threads,
         list_failed=len(provider._errors) != list_errors_before, threads_failed=False,
+        waivers_count=True,
     )
     if blocker_note:
         _log.warning("dismiss: review %s left as it is:%s", target_review_id, blocker_note)
@@ -663,7 +858,8 @@ def _dismiss_all_clear_reviews(
     if len(provider._errors) != mark:
         return []
     blocker_note = _open_blockers_note(
-        provider, reviews, threads, list_failed=list_failed, threads_failed=False
+        provider, reviews, threads, list_failed=list_failed, threads_failed=False,
+        waivers_count=True,
     )
     if blocker_note:
         _log.warning("dismiss: reviews left as they are:%s", blocker_note)
@@ -697,6 +893,7 @@ def _open_blockers_note(
     *,
     list_failed: bool,
     threads_failed: bool,
+    waivers_count: bool = False,
 ) -> str:
     """A reply note when an earlier High or Critical finding still blocks
     approval, else "". Fails closed: a failed or partial review list or thread
@@ -706,7 +903,13 @@ def _open_blockers_note(
     if list_failed or threads_failed:
         return _BLOCKERS_UNREADABLE_NOTE
     try:
-        blockers = provider._prior_blockers_from(reviews, threads)
+        # `waivers_count` is for the steps that only dismiss a stale CHANGES_REQUESTED review. The
+        # approve step never sets it, so an author waiver keeps blocking APPROVE.
+        blockers = provider._prior_blockers_from(
+            reviews, threads,
+            waivers=provider._honored_waivers(reviews) if waivers_count else None,
+            waived_out=[] if waivers_count else None,
+        )
     except Exception as exc:  # noqa: BLE001 -- fail closed on any error
         _log.warning("dismiss: could not read earlier findings, so approve is refused: %s", exc)
         return _BLOCKERS_UNREADABLE_NOTE
@@ -953,6 +1156,39 @@ def dismiss_by_finding_id(
     command: str,
     approve_allowed: bool = False,
     commit_sha: str = "",
+    author_verdict_role: str = "none",
+    reason: str = "",
+) -> DismissResult:
+    """`_dismiss_by_finding_id` plus the opt-in author exception (see `_verdict_refusal`)."""
+    ctx = _VerdictCtx()
+    provider.config = replace(
+        provider.config, author_verdict_role=normalize_author_verdict_role(author_verdict_role)
+    )
+    result = _dismiss_by_finding_id(
+        provider,
+        finding_id,
+        actor=actor,
+        command=command,
+        approve_allowed=approve_allowed,
+        commit_sha=commit_sha,
+        author_verdict_role=author_verdict_role,
+        reason=reason,
+        ctx=ctx,
+    )
+    return _with_author_exception(result, ctx)
+
+
+def _dismiss_by_finding_id(
+    provider: GitHubProvider,
+    finding_id: int,
+    *,
+    actor: str,
+    command: str,
+    approve_allowed: bool = False,
+    commit_sha: str = "",
+    author_verdict_role: str = "none",
+    reason: str = "",
+    ctx: _VerdictCtx | None = None,
 ) -> DismissResult:
     """Handle `/ai-pr-review dismiss|false-positive|wont-fix|fixed F<n>` from
     a top-level PR comment (no parent review comment to reply to).
@@ -1002,12 +1238,53 @@ def dismiss_by_finding_id(
             errors=tuple(errors),
         )
 
-    refusal = _verdict_refusal(provider, actor, errors_before)
+    refusal = _verdict_refusal(provider, actor, errors_before, author_verdict_role, ctx)
     if refusal is not None:
         return refusal
+    # The author exception records a waiver, never a verdict, and never approves
+    # (see `_with_author_exception`).
+    author_mode = bool(ctx and ctx.author_exception)
+    if author_mode:
+        approve_allowed = False
+        assert ctx is not None
+        if command == "fixed":
+            commit_sha, fix_refusal = _check_author_fix(
+                provider, finding_id, actor=actor, commit_sha=commit_sha, errors_before=errors_before
+            )
+            if fix_refusal is not None:
+                ctx.author_exception = ""
+                return fix_refusal
+        ctx.waiver, plan_refusal = _plan_author_waiver(
+            provider, finding_id, actor=actor, command=command, reason=reason,
+            commit_sha=commit_sha, errors_before=errors_before,
+        )
+        if plan_refusal is not None:
+            ctx.author_exception = ""
+            return plan_refusal
 
     if classified.location is FindingLocation.BODY:
         errors.extend(provider._errors[errors_before:])
+        if author_mode:
+            assert ctx is not None
+            note = ""
+            if ctx.waiver is not None:
+                saved = _record_waiver(provider, ctx.waiver)
+                note = "" if saved else _UNSAVED_WAIVER_NOTE
+                if saved:
+                    errors.extend(
+                        _dismiss_all_clear_reviews(
+                            provider,
+                            dismiss_message="Superseded: all findings resolved via slash command.",
+                        )
+                    )
+            else:
+                note = _AUTHOR_NO_BLOCK_NOTE
+            return DismissResult(
+                reply=f"@{actor} marked **F{finding_id}** as `{command}` (author waiver).{note}",
+                acted=True,
+                active_body_ids=tuple(list_active_body_ids(bodies)),
+                errors=tuple(errors),
+            )
         fingerprint = fingerprint_for_finding_id(bodies, finding_id)
         if command == "fixed":
             # No thread exists for a body-level finding, and "fixed" must
@@ -1165,7 +1442,12 @@ def dismiss_by_finding_id(
     verdict_note = ""
     review_id = _thread_review_id(target_thread)
     if resolved:
-        if not _record_verdict(
+        if (
+            author_mode and ctx is not None and ctx.waiver is not None
+            and not _record_waiver(provider, ctx.waiver)
+        ):
+            verdict_note = _UNSAVED_WAIVER_NOTE
+        if not author_mode and not _record_verdict(
             provider,
             reviews,
             target_fp,
@@ -1366,6 +1648,41 @@ def dismiss_inline_reply(
     command: str,
     approve_allowed: bool = False,
     commit_sha: str = "",
+    author_verdict_role: str = "none",
+    reason: str = "",
+) -> DismissResult:
+    """`_dismiss_inline_reply` plus the opt-in author exception (see `_verdict_refusal`)."""
+    ctx = _VerdictCtx()
+    provider.config = replace(
+        provider.config, author_verdict_role=normalize_author_verdict_role(author_verdict_role)
+    )
+    result = _dismiss_inline_reply(
+        provider,
+        parent_comment_id,
+        review_id,
+        actor=actor,
+        command=command,
+        approve_allowed=approve_allowed,
+        commit_sha=commit_sha,
+        author_verdict_role=author_verdict_role,
+        reason=reason,
+        ctx=ctx,
+    )
+    return _with_author_exception(result, ctx)
+
+
+def _dismiss_inline_reply(
+    provider: GitHubProvider,
+    parent_comment_id: int,
+    review_id: int | None,
+    *,
+    actor: str,
+    command: str,
+    approve_allowed: bool = False,
+    commit_sha: str = "",
+    author_verdict_role: str = "none",
+    reason: str = "",
+    ctx: _VerdictCtx | None = None,
 ) -> DismissResult:
     """Handle `/ai-pr-review dismiss|false-positive|wont-fix|fixed` posted as
     a reply to an inline review comment (`pull_request_review_comment` event).
@@ -1416,9 +1733,31 @@ def dismiss_inline_reply(
             errors=tuple(errors),
         )
 
-    refusal = _verdict_refusal(provider, actor, errors_before)
+    refusal = _verdict_refusal(provider, actor, errors_before, author_verdict_role, ctx)
     if refusal is not None:
         return refusal
+    # The author exception records a waiver, never a verdict, and never approves.
+    author_mode = bool(ctx and ctx.author_exception)
+    if author_mode:
+        approve_allowed = False
+        assert ctx is not None
+        id_in_body = _ID_RE.search(body)
+        if command == "fixed":
+            commit_sha, fix_refusal = _check_author_fix(
+                provider, int(id_in_body.group(1)) if id_in_body else -1,
+                actor=actor, commit_sha=commit_sha, errors_before=errors_before,
+            )
+            if fix_refusal is not None:
+                ctx.author_exception = ""
+                return fix_refusal
+        if id_in_body is not None:
+            ctx.waiver, plan_refusal = _plan_author_waiver(
+                provider, int(id_in_body.group(1)), actor=actor, command=command,
+                reason=reason, commit_sha=commit_sha, errors_before=errors_before,
+            )
+            if plan_refusal is not None:
+                ctx.author_exception = ""
+                return plan_refusal
 
     thread_id = target_thread.get("id")
     resolved = False
@@ -1439,6 +1778,11 @@ def dismiss_inline_reply(
     verdict_note = ""
     target_review_id = review_id if review_id is not None else _thread_review_id(target_thread)
     if resolved:
+        if (
+            author_mode and ctx is not None and ctx.waiver is not None
+            and not _record_waiver(provider, ctx.waiver)
+        ):
+            verdict_note = _UNSAVED_WAIVER_NOTE
         # Verdict recording (best-effort, see _record_verdict): this function
         # doesn't otherwise need the full review list/bodies (dismiss_by_
         # finding_id already fetches them for its own classification, but a
@@ -1480,7 +1824,7 @@ def dismiss_inline_reply(
             fingerprint = fingerprint_for_finding_id(
                 bodies_for_verdict, int(id_match.group(1))
             )
-            if not _record_verdict(
+            if not author_mode and not _record_verdict(
                 provider,
                 reviews_for_verdict,
                 fingerprint,

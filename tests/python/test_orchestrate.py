@@ -2039,3 +2039,175 @@ def test_blocker_without_a_location_never_clears_on_rereview(tmp_path: Path) -> 
     )
     result = _run_clean(_FakeProvider(prior=prior), tmp_path, diff_text=_DB_DIFF, cfg=_FULL)
     assert result.outcome.event == "COMMENT"
+
+
+# ---------------------------------------------------------------------------
+# Author waivers (AI_AUTHOR_VERDICT_ROLE): green gate, never an APPROVE
+# ---------------------------------------------------------------------------
+
+
+def _waived_prior(command: str = "false-positive") -> PriorBlockers:
+    from ai_pr_review.vcs._blockers import WaivedBlocker
+    from ai_pr_review.vcs._finding_ids import fingerprint
+    from ai_pr_review.vcs._waivers import Waiver
+
+    fp = fingerprint(_again())
+    waiver = Waiver(fingerprint=fp, actor="maint", command=command, severity="High", finding_id=3)
+    blocker = PriorBlocker(severity="High", finding_id=3, fingerprint=fp)
+    return PriorBlockers(
+        waived=(WaivedBlocker(blocker=blocker, waiver=waiver),),
+        honored_waivers={fp: waiver},
+    )
+
+
+def test_a_waiver_in_force_comments_keeps_the_gate_green_and_lists_the_waiver(tmp_path: Path) -> None:
+    provider = _FakeProvider(prior=_waived_prior())
+    result = _run_clean(provider, tmp_path)
+    assert result.outcome.event == "COMMENT"
+    assert result.outcome.may_approve is True
+    posted = provider.findings_calls[0]
+    assert posted["event"] == "COMMENT"
+    assert "F3" in posted["usage_warning"] and "maint" in posted["usage_warning"]
+
+
+def test_a_waived_finding_found_again_is_not_posted_and_does_not_request_changes(
+    tmp_path: Path,
+) -> None:
+    provider = _FakeProvider(prior=_waived_prior())
+    result = _run_clean(
+        provider, tmp_path, diff_text=_DB_DIFF,
+        cfg=OrchestrationConfig(is_incremental=False, extra_findings=(_again(),)),
+    )
+    assert result.outcome.event == "COMMENT"
+    assert result.outcome.may_approve is True
+    assert result.findings == []
+
+
+def test_a_fixed_waiver_lapses_when_the_same_finding_comes_back(tmp_path: Path) -> None:
+    provider = _FakeProvider(prior=_waived_prior("fixed"))
+    result = _run_clean(
+        provider, tmp_path, diff_text=_DB_DIFF,
+        cfg=OrchestrationConfig(is_incremental=False, extra_findings=(_again(),)),
+    )
+    assert result.outcome.may_approve is False
+    assert result.outcome.event == "REQUEST_CHANGES"
+    assert len(result.findings) == 1
+
+
+def test_an_unwaived_blocker_beside_a_waiver_still_blocks(tmp_path: Path) -> None:
+    waived = _waived_prior()
+    provider = _FakeProvider(
+        prior=PriorBlockers(
+            blockers=(PriorBlocker(severity="Critical", finding_id=9),),
+            waived=waived.waived, honored_waivers=waived.honored_waivers,
+        )
+    )
+    result = _run_clean(provider, tmp_path)
+    assert result.outcome.may_approve is False
+
+
+def test_a_worse_finding_is_not_hidden_by_a_waiver_of_a_lower_severity(tmp_path: Path) -> None:
+    from ai_pr_review.vcs._blockers import WaivedBlocker
+    from ai_pr_review.vcs._finding_ids import fingerprint
+    from ai_pr_review.vcs._waivers import Waiver
+
+    worse = _again().model_copy(update={"severity": "Critical"})
+    fp = fingerprint(worse)
+    waiver = Waiver(fingerprint=fp, actor="maint", command="false-positive", severity="High")
+    prior = PriorBlockers(
+        waived=(WaivedBlocker(blocker=PriorBlocker(severity="High", fingerprint=fp), waiver=waiver),),
+        honored_waivers={fp: waiver},
+    )
+    result = _run_clean(
+        _FakeProvider(prior=prior), tmp_path, diff_text=_DB_DIFF,
+        cfg=OrchestrationConfig(is_incremental=False, extra_findings=(worse,)),
+    )
+    assert len(result.findings) == 1
+    assert result.outcome.event == "REQUEST_CHANGES" and result.outcome.may_approve is False
+
+
+def _waived_prior_for(finding: Finding, *, command: str = "false-positive", severity: str = "High") -> PriorBlockers:
+    from ai_pr_review.vcs._blockers import WaivedBlocker
+    from ai_pr_review.vcs._finding_ids import fingerprint
+    from ai_pr_review.vcs._waivers import Waiver
+
+    fp = fingerprint(finding)
+    waiver = Waiver(fingerprint=fp, actor="maint", command=command, severity=severity, finding_id=3)
+    blocker = PriorBlocker(severity=severity, finding_id=3, fingerprint=fp)
+    return PriorBlockers(waived=(WaivedBlocker(blocker=blocker, waiver=waiver),), honored_waivers={fp: waiver})
+
+
+def test_a_waiver_follows_a_finding_that_moves_a_few_lines(tmp_path: Path) -> None:
+    waived_at = _again(line=11)
+    moved = _again(line=13)  # same agent, file and text, two lines lower
+    result = _run_clean(
+        _FakeProvider(prior=_waived_prior_for(waived_at)), tmp_path, diff_text=_DB_DIFF,
+        cfg=OrchestrationConfig(is_incremental=False, extra_findings=(moved,)),
+    )
+    assert result.findings == []
+    assert result.outcome.event == "COMMENT" and result.outcome.may_approve is True
+
+
+def test_a_waiver_does_not_cover_a_reworded_finding_nearby(tmp_path: Path) -> None:
+    waived_at = _again(line=11)
+    other = _again(line=12).model_copy(update={"finding": "A different problem on the next line"})
+    result = _run_clean(
+        _FakeProvider(prior=_waived_prior_for(waived_at)), tmp_path, diff_text=_DB_DIFF,
+        cfg=OrchestrationConfig(is_incremental=False, extra_findings=(other,)),
+    )
+    assert len(result.findings) == 1 and result.outcome.event == "REQUEST_CHANGES"
+
+
+def test_one_waiver_covers_only_one_finding() -> None:
+    from ai_pr_review.orchestrate import _apply_waivers
+
+    waived_at = _again(line=11)
+    prior = _waived_prior_for(waived_at)
+    twin_a, twin_b = _again(line=11), _again(line=13)  # same text twice, one waiver
+    _, kept = _apply_waivers(prior, [twin_a, twin_b], [twin_a, twin_b])
+    assert kept == [twin_b]
+
+
+def test_a_waiver_does_not_follow_a_finding_that_moves_far(tmp_path: Path) -> None:
+    waived_at = _again(line=11)
+    far = _again(line=40)
+    result = _run_clean(
+        _FakeProvider(prior=_waived_prior_for(waived_at)), tmp_path, diff_text=_DB_DIFF,
+        cfg=OrchestrationConfig(is_incremental=False, extra_findings=(far,)),
+    )
+    assert len(result.findings) == 1 and result.outcome.event == "REQUEST_CHANGES"
+
+
+def test_a_fixed_waiver_lapses_when_the_finding_comes_back_a_few_lines_off(tmp_path: Path) -> None:
+    waived_at = _again(line=11)
+    moved = _again(line=12)
+    result = _run_clean(
+        _FakeProvider(prior=_waived_prior_for(waived_at, command="fixed")), tmp_path, diff_text=_DB_DIFF,
+        cfg=OrchestrationConfig(is_incremental=False, extra_findings=(moved,)),
+    )
+    assert len(result.findings) == 1 and result.outcome.may_approve is False
+
+
+def test_a_waiver_never_follows_an_analyzer_finding_to_another_line() -> None:
+    """An analyzer repeats the same text for every instance of a rule, so only the exact finding counts."""
+    from ai_pr_review.orchestrate import _apply_waivers
+
+    waived_at = _again(line=11).model_copy(update={"source": "semgrep", "finding": "rule.id: tainted input"})
+    nearby = _again(line=13).model_copy(update={"source": "semgrep", "finding": "rule.id: tainted input"})
+    _, kept = _apply_waivers(_waived_prior_for(waived_at), [nearby], [nearby])
+    assert kept == [nearby]
+
+
+def test_a_failed_waiver_match_drops_every_waiver_and_restores_the_blockers(monkeypatch) -> None:
+    """If matching raises, no waiver the run could not check may keep the gate green."""
+    import ai_pr_review.orchestrate as orch
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("matching failed")
+
+    monkeypatch.setattr(orch, "_matching_waiver", boom)
+    waived_at = _again(line=11)
+    prior, kept = orch._apply_waivers(_waived_prior_for(waived_at), [waived_at], [waived_at])
+    assert kept == [waived_at]
+    assert prior.honored_waivers == {} and prior.waived == () and prior.waiver_labels() == ()
+    assert len(prior.blockers) == 1 and prior.blocks_approval

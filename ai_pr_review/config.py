@@ -98,6 +98,7 @@ _KNOWN_AI_VARS: frozenset[str] = frozenset(
         "AI_FAIL_ON_FINDINGS",
         # --- Approval ceiling (#858) ---
         "AI_APPROVAL_CEILING",
+        "AI_AUTHOR_VERDICT_ROLE",
         # --- Token usage display (#758) ---
         "AI_TOKEN_USAGE_DISPLAY",
         "AI_TOKEN_USAGE_WARN_USD",

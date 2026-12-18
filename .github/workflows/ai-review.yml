@@ -319,6 +319,8 @@ jobs:
           # the bot may post (issue #858). Default 'approve' -- unchanged
           # behavior for this repo's own dogfooding.
           approval-ceiling: ${{ vars.AI_REVIEW_APPROVAL_CEILING || 'approve' }}
+          # vars.AI_REVIEW_AUTHOR_VERDICT_ROLE (none, maintain, admin): opt-in author waivers.
+          author-verdict-role: ${{ vars.AI_REVIEW_AUTHOR_VERDICT_ROLE || 'none' }}
           # --- Epic 3: capabilities (Python engine only) ---
           # vars.AI_REVIEW_CONTEXT_ENRICHMENT enables tree-sitter symbol-context
           # injection into agent prompts (Capability A). Requires engine=python.
@@ -399,6 +401,7 @@ jobs:
       # rescan/review-full too.
       fail-on-findings: ${{ vars.AI_REVIEW_SLASH_FAIL_ON_FINDINGS || 'false' }}
       approval-ceiling: ${{ vars.AI_REVIEW_APPROVAL_CEILING || 'approve' }}
+      author-verdict-role: ${{ vars.AI_REVIEW_AUTHOR_VERDICT_ROLE || 'none' }}
       feedback-loop: ${{ vars.AI_REVIEW_FEEDBACK_LOOP || 'false' }}
       token-usage-display: ${{ vars.AI_REVIEW_TOKEN_USAGE_DISPLAY || 'compact' }}
       suppress-walkthrough: ${{ vars.AI_REVIEW_SUPPRESS_WALKTHROUGH || 'false' }}
