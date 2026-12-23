@@ -8,7 +8,7 @@
       "file": "flask/cli.py",
       "line_start": 537,
       "line_end": 540,
-      "category": "other",
+      "category": "edge-case",
       "summary": "load_dotenv returns None when python-dotenv is missing, and returns the library result for a non-file path, contradicting its documented True/False return.",
       "ai_category": "api-compat"
     }

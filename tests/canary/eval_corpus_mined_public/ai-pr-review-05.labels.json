@@ -8,7 +8,7 @@
       "file": "ai_pr_review/orchestrate.py",
       "line_start": 527,
       "line_end": 531,
-      "category": "other",
+      "category": "edge-case",
       "summary": "Blocker clearing on re-review uses post-filter findings (kept) and ignores agent failures, so a suppressed or weak re-report or a failed agent can wrongly clear a blocker.",
       "ai_category": "security"
     }

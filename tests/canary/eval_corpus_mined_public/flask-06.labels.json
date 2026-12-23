@@ -8,7 +8,7 @@
       "file": "setup.py",
       "line_start": 21,
       "line_end": 22,
-      "category": "other",
+      "category": "docs",
       "summary": "project_urls Code and Issue tracker point to the pallets-sphinx-themes repo instead of flask.",
       "ai_category": "other"
     }

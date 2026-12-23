@@ -8,7 +8,7 @@
       "file": "ai_pr_review/context/symbols.py",
       "line_start": 285,
       "line_end": 305,
-      "category": "other",
+      "category": "edge-case",
       "summary": "Adding --no-ignore makes ripgrep search node_modules, vendor, dist and build directories, causing a large slowdown and output.",
       "ai_category": "performance"
     }

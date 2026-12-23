@@ -8,7 +8,7 @@
       "file": "lib/response.js",
       "line_start": 214,
       "line_end": 216,
-      "category": "other",
+      "category": "edge-case",
       "summary": "res.sendfile was rewritten on top of send but only honors root and maxAge, silently dropping all other options (e.g. hidden).",
       "ai_category": "api-compat"
     }

@@ -35,20 +35,22 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 CANARY_DIR = Path(__file__).resolve().parent
 
+sys.path.insert(0, str(REPO_ROOT))
+from ai_pr_review.languages import is_test_file  # noqa: E402  (one rule for what a test file is)
+
 MAX_DIFF_BYTES = 9_000
 MAX_LABEL_SPAN = 25
 MAX_SUMMARY_CHARS = 260
 # A fix that touches many files is usually a review-feedback sweep, so its message
 # does not describe the bug in any one file.
 MAX_FIX_FILES = 3
-SOURCE_GLOB = "ai_pr_review/*.py"
+SOURCE_GLOBS: tuple[str, ...] = ("ai_pr_review/*.py",)
 # Which files count as source. The defaults mine this repository. ``--repo``,
 # ``--ext`` and ``--path-prefix`` point the miner at another repository, and
 # ``is_source_file`` keeps tests and release-bump files out of the result.
 SOURCE_PREFIX = "ai_pr_review/"
 SOURCE_EXTS: tuple[str, ...] = (".py",)
-TEST_DIRS = ("test", "tests", "spec", "docs", "examples", "benchmarks")
-_TEST_NAME = re.compile(r"(^|/)(test_[^/]*|[^/]*_test\.[a-z]+|[^/]*\.test\.[jt]sx?|[^/]*\.spec\.[jt]sx?|[^/]*Test\.php)$")
+TEST_DIRS = ("test", "tests", "testsuite", "spec", "docs", "examples", "benchmarks")
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 
@@ -85,7 +87,7 @@ def is_source_file(path: str) -> bool:
     if not path.startswith(SOURCE_PREFIX) or not path.endswith(SOURCE_EXTS):
         return False
     parts = path.split("/")
-    return not (any(part in TEST_DIRS for part in parts[:-1]) or _TEST_NAME.search(path))
+    return not (any(part in TEST_DIRS for part in parts[:-1]) or is_test_file(path))
 
 
 def removed_ranges(patch: str) -> list[tuple[int, int]]:
@@ -188,7 +190,7 @@ def check_flags(repo: str | None, ext: str, path_prefix: str | None) -> str:
 
 def configure(repo: str | None, ext: str, path_prefix: str | None) -> None:
     """Point the miner at another repository. With no ``repo`` it mines this one."""
-    global REPO_ROOT, SOURCE_GLOB, SOURCE_PREFIX, SOURCE_EXTS
+    global REPO_ROOT, SOURCE_GLOBS, SOURCE_PREFIX, SOURCE_EXTS
     SOURCE_EXTS = tuple(e if e.startswith(".") else f".{e}" for e in ext.split(",") if e)
     if repo:
         REPO_ROOT = Path(repo).resolve()
@@ -196,7 +198,7 @@ def configure(repo: str | None, ext: str, path_prefix: str | None) -> None:
     elif path_prefix is not None:
         SOURCE_PREFIX = path_prefix
     if repo or path_prefix is not None or SOURCE_EXTS != (".py",):
-        SOURCE_GLOB = f":(glob){SOURCE_PREFIX}**/*{SOURCE_EXTS[0]}"
+        SOURCE_GLOBS = tuple(f":(glob){SOURCE_PREFIX}**/*{e}" for e in SOURCE_EXTS)
 
 
 def default_ref() -> str:
@@ -209,7 +211,7 @@ def default_ref() -> str:
 
 
 def fix_commits(limit: int) -> list[str]:
-    out = _git("log", default_ref(), "--no-merges", "--format=%H", "-i", "--grep=^fix", "--", SOURCE_GLOB)
+    out = _git("log", default_ref(), "--no-merges", "--format=%H", "-i", "--grep=^fix", "--", *SOURCE_GLOBS)
     return out.split()[: max(limit, 0)]
 
 

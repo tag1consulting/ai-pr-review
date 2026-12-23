@@ -8,7 +8,7 @@
       "file": "src/Illuminate/Image/Image.php",
       "line_start": 80,
       "line_end": 80,
-      "category": "other",
+      "category": "edge-case",
       "summary": "The closure returned by resolveOnce() is non-static and captures $this, creating a reference cycle that keeps each image and its loaded bytes in memory until the cycle collector runs.",
       "ai_category": "performance"
     }

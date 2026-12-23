@@ -681,17 +681,18 @@ def test_miner_source_filter_skips_tests_and_other_extensions(monkeypatch: pytes
     assert not mf.is_source_file("routes_test.go")
     assert not mf.is_source_file("tests/test_app.py")
     assert not mf.is_source_file("docs/conf.py")
+    assert not mf.is_source_file("flask/testsuite/signals.py")
     assert not mf.is_source_file("lib/app.js")
 
 
 def test_miner_configure_points_at_another_repo_and_restores(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    for name in ("REPO_ROOT", "SOURCE_GLOB", "SOURCE_PREFIX", "SOURCE_EXTS"):
+    for name in ("REPO_ROOT", "SOURCE_GLOBS", "SOURCE_PREFIX", "SOURCE_EXTS"):
         monkeypatch.setattr(mf, name, getattr(mf, name))
     mf.configure(str(tmp_path), "go,.js", None)
     assert tmp_path.resolve() == mf.REPO_ROOT
     assert mf.SOURCE_EXTS == (".go", ".js")
     assert mf.SOURCE_PREFIX == ""
-    assert mf.SOURCE_GLOB == ":(glob)**/*.go"
+    assert mf.SOURCE_GLOBS == (":(glob)**/*.go", ":(glob)**/*.js")
 
 
 def test_mined_public_corpus_loads_and_is_well_formed() -> None:
@@ -699,7 +700,7 @@ def test_mined_public_corpus_loads_and_is_well_formed() -> None:
     fixtures = pe.load_fixtures(directory)
     assert len(fixtures) == 34
     assert all(not f.clean and f.bugs and f.evidence == "ai-labeled-human-confirmed" for f in fixtures)
-    allowed = {"edge-case", "other", "secret"}
+    allowed = {"edge-case", "secret", "docs", "test-gap"}
     assert {bug.category for f in fixtures for bug in f.bugs} <= allowed
 
 
