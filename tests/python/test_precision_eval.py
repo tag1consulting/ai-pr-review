@@ -701,3 +701,10 @@ def test_mined_public_corpus_loads_and_is_well_formed() -> None:
     assert all(not f.clean and f.bugs and f.evidence == "ai-labeled-human-confirmed" for f in fixtures)
     allowed = {"edge-case", "other", "secret"}
     assert {bug.category for f in fixtures for bug in f.bugs} <= allowed
+
+
+def test_miner_rejects_ext_without_repo_and_accepts_valid_combinations() -> None:
+    assert "needs --repo" in mf.check_flags(None, ".go", None)
+    assert mf.check_flags("/some/repo", ".go", None) == ""
+    assert mf.check_flags(None, ".go", "src/") == ""
+    assert mf.check_flags(None, ".py", None) == ""

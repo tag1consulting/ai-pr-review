@@ -175,6 +175,17 @@ def known_introducers() -> set[str]:
     return found
 
 
+def check_flags(repo: str | None, ext: str, path_prefix: str | None) -> str:
+    """Return a message when the flags cannot mine anything useful, else an empty string.
+
+    This repository holds Python only, so a different ``--ext`` without ``--repo`` (or
+    ``--path-prefix``) would filter every file out and mine nothing.
+    """
+    if not repo and path_prefix is None and ext != ".py":
+        return "--ext other than .py needs --repo or --path-prefix, because this repository holds Python only"
+    return ""
+
+
 def configure(repo: str | None, ext: str, path_prefix: str | None) -> None:
     """Point the miner at another repository. With no ``repo`` it mines this one."""
     global REPO_ROOT, SOURCE_GLOB, SOURCE_PREFIX, SOURCE_EXTS
@@ -236,6 +247,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pin", help="JSON file of fix commit shas to use, so a later run mines the same set")
     parser.add_argument("--write-pin", help="write the fix commit shas that produced fixtures to this JSON file")
     args = parser.parse_args(argv)
+    problem = check_flags(args.repo, args.ext, args.path_prefix)
+    if problem:
+        parser.error(problem)
     configure(args.repo, args.ext, args.path_prefix)
 
     found: list[Mined] = []
