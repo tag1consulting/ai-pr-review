@@ -1,0 +1,17 @@
+{
+  "clean": false,
+  "source": "mined",
+  "evidence": "ai-labeled-human-confirmed",
+  "verified_by": "ai-pr-review-13: two blind AI passes plus greg-decision (Greg, 2026-12-22/23); blame-derived, see ai-pr-review-v3 eval notes",
+  "bugs": [
+    {
+      "file": "ai_pr_review/findings/extract.py",
+      "line_start": 48,
+      "line_end": 68,
+      "category": "edge-case",
+      "summary": "output_status re-parses without repairing truncated output, so status can read invalid_json while extract_findings recovers findings, and a block whose items all fail validation reads ok.",
+      "ai_category": "correctness"
+    }
+  ],
+  "accepted_extra": []
+}

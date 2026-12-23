@@ -35,13 +35,22 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 CANARY_DIR = Path(__file__).resolve().parent
 
+sys.path.insert(0, str(REPO_ROOT))
+from ai_pr_review.languages import is_test_file  # noqa: E402  (one rule for what a test file is)
+
 MAX_DIFF_BYTES = 9_000
 MAX_LABEL_SPAN = 25
 MAX_SUMMARY_CHARS = 260
 # A fix that touches many files is usually a review-feedback sweep, so its message
 # does not describe the bug in any one file.
 MAX_FIX_FILES = 3
-SOURCE_GLOB = "ai_pr_review/*.py"
+SOURCE_GLOBS: tuple[str, ...] = ("ai_pr_review/*.py",)
+# Which files count as source. The defaults mine this repository. ``--repo``,
+# ``--ext`` and ``--path-prefix`` point the miner at another repository, and
+# ``is_source_file`` keeps tests and release-bump files out of the result.
+SOURCE_PREFIX = "ai_pr_review/"
+SOURCE_EXTS: tuple[str, ...] = (".py",)
+TEST_DIRS = ("test", "tests", "testsuite", "spec", "docs", "examples", "benchmarks")
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 
@@ -71,6 +80,14 @@ class Mined:
     line_end: int
     summary: str
     diff: str
+
+
+def is_source_file(path: str) -> bool:
+    """True for a non-test source file under the configured prefix and extensions."""
+    if not path.startswith(SOURCE_PREFIX) or not path.endswith(SOURCE_EXTS):
+        return False
+    parts = path.split("/")
+    return not (any(part in TEST_DIRS for part in parts[:-1]) or is_test_file(path))
 
 
 def removed_ranges(patch: str) -> list[tuple[int, int]]:
@@ -124,7 +141,7 @@ def mine_commit(fix: str) -> list[Mined]:
     mined: list[Mined] = []
     files = [
         f for f in _git("diff-tree", "--no-commit-id", "--name-only", "-r", fix).split()
-        if f.startswith("ai_pr_review/") and f.endswith(".py")
+        if is_source_file(f)
     ]
     if len(files) > MAX_FIX_FILES:
         return []
@@ -160,6 +177,30 @@ def known_introducers() -> set[str]:
     return found
 
 
+def check_flags(repo: str | None, ext: str, path_prefix: str | None) -> str:
+    """Return a message when the flags cannot mine anything useful, else an empty string.
+
+    This repository holds Python only, so a different ``--ext`` without ``--repo`` (or
+    ``--path-prefix``) would filter every file out and mine nothing.
+    """
+    if not repo and path_prefix is None and ext != ".py":
+        return "--ext other than .py needs --repo or --path-prefix, because this repository holds Python only"
+    return ""
+
+
+def configure(repo: str | None, ext: str, path_prefix: str | None) -> None:
+    """Point the miner at another repository. With no ``repo`` it mines this one."""
+    global REPO_ROOT, SOURCE_GLOBS, SOURCE_PREFIX, SOURCE_EXTS
+    SOURCE_EXTS = tuple(e if e.startswith(".") else f".{e}" for e in ext.split(",") if e)
+    if repo:
+        REPO_ROOT = Path(repo).resolve()
+        SOURCE_PREFIX = path_prefix or ""
+    elif path_prefix is not None:
+        SOURCE_PREFIX = path_prefix
+    if repo or path_prefix is not None or SOURCE_EXTS != (".py",):
+        SOURCE_GLOBS = tuple(f":(glob){SOURCE_PREFIX}**/*{e}" for e in SOURCE_EXTS)
+
+
 def default_ref() -> str:
     """``origin/main`` if it exists, else ``HEAD``. Use ``--pin`` for a repeatable run."""
     result = subprocess.run(
@@ -170,7 +211,7 @@ def default_ref() -> str:
 
 
 def fix_commits(limit: int) -> list[str]:
-    out = _git("log", default_ref(), "--no-merges", "--format=%H", "-i", "--grep=^fix", "--", SOURCE_GLOB)
+    out = _git("log", default_ref(), "--no-merges", "--format=%H", "-i", "--grep=^fix", "--", *SOURCE_GLOBS)
     return out.split()[: max(limit, 0)]
 
 
@@ -198,6 +239,9 @@ def write(fixtures: list[Mined], out_dir: Path, start_index: int = 1) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--repo", help="path to the git repository to mine (default: this repository)")
+    parser.add_argument("--ext", default=".py", help="comma-separated source extensions, such as .go or .js,.ts")
+    parser.add_argument("--path-prefix", default=None, help="only mine files under this path (default: ai_pr_review/ for this repository, none for --repo)")
     parser.add_argument("--out", default=str(CANARY_DIR / "eval_corpus_mined"))
     parser.add_argument("--limit", type=int, default=80, help="stop after this many fixtures")
     parser.add_argument("--scan", type=int, default=400, help="fix commits to examine")
@@ -205,6 +249,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pin", help="JSON file of fix commit shas to use, so a later run mines the same set")
     parser.add_argument("--write-pin", help="write the fix commit shas that produced fixtures to this JSON file")
     args = parser.parse_args(argv)
+    problem = check_flags(args.repo, args.ext, args.path_prefix)
+    if problem:
+        parser.error(problem)
+    configure(args.repo, args.ext, args.path_prefix)
 
     found: list[Mined] = []
     keys: set[tuple[str, str]] = set()

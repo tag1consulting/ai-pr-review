@@ -1,0 +1,17 @@
+{
+  "clean": false,
+  "source": "mined",
+  "evidence": "ai-labeled-human-confirmed",
+  "verified_by": "ai-pr-review-06: two blind AI passes plus agreed (Greg, 2026-12-22/23); blame-derived, see ai-pr-review-v3 eval notes",
+  "bugs": [
+    {
+      "file": "ai_pr_review/analyzers/native/_base_config.py",
+      "line_start": 73,
+      "line_end": 89,
+      "category": "edge-case",
+      "summary": "git ls-tree without -z quotes unusual file names, so base-ref directory listing mismatches names with special characters.",
+      "ai_category": "edge-case"
+    }
+  ],
+  "accepted_extra": []
+}
