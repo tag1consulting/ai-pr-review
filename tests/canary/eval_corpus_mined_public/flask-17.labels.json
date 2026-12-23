@@ -1,0 +1,17 @@
+{
+  "clean": false,
+  "source": "mined",
+  "evidence": "ai-labeled-human-confirmed",
+  "verified_by": "flask-17: two blind AI passes plus agreed (Greg, 2026-12-22/23); blame-derived, see ai-pr-review-v3 eval notes",
+  "bugs": [
+    {
+      "file": "flask/testsuite/signals.py",
+      "line_start": 105,
+      "line_end": 105,
+      "category": "edge-case",
+      "summary": "record_pop appends 'push' instead of 'pop', so the new test cannot pass.",
+      "ai_category": "correctness"
+    }
+  ],
+  "accepted_extra": []
+}

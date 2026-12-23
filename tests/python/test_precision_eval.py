@@ -670,3 +670,34 @@ async def test_the_push_corpus_estimate_fits_the_run_cap(
     worst = float(re.search(r"worst case \$([0-9.]+)", line).group(1))  # type: ignore[union-attr]
     assert expected < 2.0
     assert worst < 5.0
+
+
+def test_miner_source_filter_skips_tests_and_other_extensions(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mf, "SOURCE_PREFIX", "")
+    monkeypatch.setattr(mf, "SOURCE_EXTS", (".py", ".go"))
+    assert mf.is_source_file("src/flask/app.py")
+    assert mf.is_source_file("tree.go")
+    assert not mf.is_source_file("test_requests.py")
+    assert not mf.is_source_file("routes_test.go")
+    assert not mf.is_source_file("tests/test_app.py")
+    assert not mf.is_source_file("docs/conf.py")
+    assert not mf.is_source_file("lib/app.js")
+
+
+def test_miner_configure_points_at_another_repo_and_restores(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for name in ("REPO_ROOT", "SOURCE_GLOB", "SOURCE_PREFIX", "SOURCE_EXTS"):
+        monkeypatch.setattr(mf, name, getattr(mf, name))
+    mf.configure(str(tmp_path), "go,.js", None)
+    assert tmp_path.resolve() == mf.REPO_ROOT
+    assert mf.SOURCE_EXTS == (".go", ".js")
+    assert mf.SOURCE_PREFIX == ""
+    assert mf.SOURCE_GLOB == ":(glob)**/*.go"
+
+
+def test_mined_public_corpus_loads_and_is_well_formed() -> None:
+    directory = Path(__file__).resolve().parents[2] / "tests" / "canary" / "eval_corpus_mined_public"
+    fixtures = pe.load_fixtures(directory)
+    assert len(fixtures) == 34
+    assert all(not f.clean and f.bugs and f.evidence == "ai-labeled-human-confirmed" for f in fixtures)
+    allowed = {"edge-case", "other", "secret"}
+    assert {bug.category for f in fixtures for bug in f.bugs} <= allowed

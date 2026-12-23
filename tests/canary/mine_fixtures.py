@@ -42,6 +42,13 @@ MAX_SUMMARY_CHARS = 260
 # does not describe the bug in any one file.
 MAX_FIX_FILES = 3
 SOURCE_GLOB = "ai_pr_review/*.py"
+# Which files count as source. The defaults mine this repository. ``--repo``,
+# ``--ext`` and ``--path-prefix`` point the miner at another repository, and
+# ``is_source_file`` keeps tests and release-bump files out of the result.
+SOURCE_PREFIX = "ai_pr_review/"
+SOURCE_EXTS: tuple[str, ...] = (".py",)
+TEST_DIRS = ("test", "tests", "spec", "docs", "examples", "benchmarks")
+_TEST_NAME = re.compile(r"(^|/)(test_[^/]*|[^/]*_test\.[a-z]+|[^/]*\.test\.[jt]sx?|[^/]*\.spec\.[jt]sx?|[^/]*Test\.php)$")
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 
@@ -71,6 +78,14 @@ class Mined:
     line_end: int
     summary: str
     diff: str
+
+
+def is_source_file(path: str) -> bool:
+    """True for a non-test source file under the configured prefix and extensions."""
+    if not path.startswith(SOURCE_PREFIX) or not path.endswith(SOURCE_EXTS):
+        return False
+    parts = path.split("/")
+    return not (any(part in TEST_DIRS for part in parts[:-1]) or _TEST_NAME.search(path))
 
 
 def removed_ranges(patch: str) -> list[tuple[int, int]]:
@@ -124,7 +139,7 @@ def mine_commit(fix: str) -> list[Mined]:
     mined: list[Mined] = []
     files = [
         f for f in _git("diff-tree", "--no-commit-id", "--name-only", "-r", fix).split()
-        if f.startswith("ai_pr_review/") and f.endswith(".py")
+        if is_source_file(f)
     ]
     if len(files) > MAX_FIX_FILES:
         return []
@@ -158,6 +173,19 @@ def known_introducers() -> set[str]:
     for path in (CANARY_DIR / "eval_corpus").glob("*.labels.json"):
         found.update(re.findall(r"\b[0-9a-f]{9}\b", json.loads(path.read_text()).get("verified_by", "")))
     return found
+
+
+def configure(repo: str | None, ext: str, path_prefix: str | None) -> None:
+    """Point the miner at another repository. With no ``repo`` it mines this one."""
+    global REPO_ROOT, SOURCE_GLOB, SOURCE_PREFIX, SOURCE_EXTS
+    SOURCE_EXTS = tuple(e if e.startswith(".") else f".{e}" for e in ext.split(",") if e)
+    if repo:
+        REPO_ROOT = Path(repo).resolve()
+        SOURCE_PREFIX = path_prefix or ""
+    elif path_prefix is not None:
+        SOURCE_PREFIX = path_prefix
+    if repo or path_prefix is not None or SOURCE_EXTS != (".py",):
+        SOURCE_GLOB = f":(glob){SOURCE_PREFIX}**/*{SOURCE_EXTS[0]}"
 
 
 def default_ref() -> str:
@@ -198,6 +226,9 @@ def write(fixtures: list[Mined], out_dir: Path, start_index: int = 1) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--repo", help="path to the git repository to mine (default: this repository)")
+    parser.add_argument("--ext", default=".py", help="comma-separated source extensions, such as .go or .js,.ts")
+    parser.add_argument("--path-prefix", default=None, help="only mine files under this path (default: ai_pr_review/ for this repository, none for --repo)")
     parser.add_argument("--out", default=str(CANARY_DIR / "eval_corpus_mined"))
     parser.add_argument("--limit", type=int, default=80, help="stop after this many fixtures")
     parser.add_argument("--scan", type=int, default=400, help="fix commits to examine")
@@ -205,6 +236,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pin", help="JSON file of fix commit shas to use, so a later run mines the same set")
     parser.add_argument("--write-pin", help="write the fix commit shas that produced fixtures to this JSON file")
     args = parser.parse_args(argv)
+    configure(args.repo, args.ext, args.path_prefix)
 
     found: list[Mined] = []
     keys: set[tuple[str, str]] = set()

@@ -1,0 +1,17 @@
+{
+  "clean": false,
+  "source": "mined",
+  "evidence": "ai-labeled-human-confirmed",
+  "verified_by": "framework-06: two blind AI passes plus agreed (Greg, 2026-12-22/23); blame-derived, see ai-pr-review-v3 eval notes",
+  "bugs": [
+    {
+      "file": "src/Illuminate/Database/Eloquent/SoftDeletingScope.php",
+      "line_start": 78,
+      "line_end": 78,
+      "category": "edge-case",
+      "summary": "restore() updates the unqualified deleted_at column, which is ambiguous on queries with joins, while the same file's getDeletedAtColumn() helper qualifies it for joins in onDelete.",
+      "ai_category": "correctness"
+    }
+  ],
+  "accepted_extra": []
+}

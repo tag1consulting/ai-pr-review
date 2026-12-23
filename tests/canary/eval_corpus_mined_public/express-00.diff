@@ -1,0 +1,19 @@
+diff --git a/lib/response.js b/lib/response.js
+index ebcf5f0..b4755a5 100644
+--- a/lib/response.js
++++ b/lib/response.js
+@@ -162,9 +162,10 @@ res.send = function send(body) {
+   var etagFn = app.get('etag fn')
+   var generateETag = !this.get('ETag') && typeof etagFn === 'function'
+ 
+-  // populate Content-Length
+-  var len
+-  if (chunk !== undefined) {
++  // Because Content-Length and Transfer-Encoding can't be present in the response headers together,
++  // Content-Length should be added only if there is no Transfer-Encoding header
++  var len;
++  if (chunk !== undefined && !this.get('Transfer-Encoding')) {
+     if (Buffer.isBuffer(chunk)) {
+       // get length of Buffer
+       len = chunk.length
+

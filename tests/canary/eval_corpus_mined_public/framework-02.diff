@@ -1,0 +1,47 @@
+diff --git a/src/Illuminate/Image/Image.php b/src/Illuminate/Image/Image.php
+index 2d036207..62d01440 100644
+--- a/src/Illuminate/Image/Image.php
++++ b/src/Illuminate/Image/Image.php
+@@ -43,6 +43,11 @@ class Image implements Responsable, Stringable
+      */
+     protected ?string $driver = null;
+ 
++    /**
++     * The image contents, or a lazy loader that resolves them.
++     */
++    protected Closure|string $contents;
++
+     /**
+      * Whether the image has been processed.
+      */
+@@ -57,12 +62,28 @@ class Image implements Responsable, Stringable
+      * Create a new image instance.
+      */
+     public function __construct(
+-        protected Closure|string $contents,
++        Closure|string $contents,
+         protected ?UploadedFile $file = null,
+     ) {
++        $this->contents = $contents instanceof Closure
++            ? $this->resolveOnce($contents)
++            : $contents;
++
+         $this->pipeline = new ImagePipeline;
+     }
+ 
++    /**
++     * Wrap a lazy contents loader so it is invoked at most once, even across clones.
++     */
++    protected function resolveOnce(Closure $loader): Closure
++    {
++        return function () use ($loader) {
++            static $contents;
++
++            return $contents ??= $loader();
++        };
++    }
++
+     /**
+      * Set the cover dimensions.
+      *
+

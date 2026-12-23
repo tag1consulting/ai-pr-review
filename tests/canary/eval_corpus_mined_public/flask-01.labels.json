@@ -1,0 +1,17 @@
+{
+  "clean": false,
+  "source": "mined",
+  "evidence": "ai-labeled-human-confirmed",
+  "verified_by": "flask-01: two blind AI passes plus agreed (Greg, 2026-12-22/23); blame-derived, see ai-pr-review-v3 eval notes",
+  "bugs": [
+    {
+      "file": "src/flask/ctx.py",
+      "line_start": 218,
+      "line_end": 218,
+      "category": "edge-case",
+      "summary": "has_request_context checks _cv_app and has_app_context checks _cv_req, so the two are swapped.",
+      "ai_category": "correctness"
+    }
+  ],
+  "accepted_extra": []
+}

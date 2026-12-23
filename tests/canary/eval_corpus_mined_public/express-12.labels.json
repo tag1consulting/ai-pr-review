@@ -1,0 +1,17 @@
+{
+  "clean": false,
+  "source": "mined",
+  "evidence": "ai-labeled-human-confirmed",
+  "verified_by": "express-12: two blind AI passes plus agreed (Greg, 2026-12-22/23); blame-derived, see ai-pr-review-v3 eval notes",
+  "bugs": [
+    {
+      "file": "lib/application.js",
+      "line_start": 168,
+      "line_end": 168,
+      "category": "edge-case",
+      "summary": "The new condition treats an empty-string path as not a path, so app.use('', fn) mis-parses its arguments.",
+      "ai_category": "edge-case"
+    }
+  ],
+  "accepted_extra": []
+}
